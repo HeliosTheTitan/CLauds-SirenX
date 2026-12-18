@@ -51,13 +51,14 @@ public:
 
     // A/B scratchpad belongs to the message thread and survives editor recreation.
     bool usingB = false;
-    std::array<float, 13> alternateState {};
+    std::array<float, 16> alternateState {};
     bool alternateValid = false;
     int alternatePreset = 0;
 
     float getInputLevel() const { return inputLevel.load(); }
     float getOutputLevel() const { return outputLevel.load(); }
     float getDuckingGain() const { return lastDuckingGain.load(); }
+    double getScopeSampleRate() const { return scopeSampleRate.load(); }
 
     static constexpr int fftSize = 2048;
 
@@ -65,7 +66,10 @@ public:
     // waits for a reader, even when the editor is closed or a host renders offline.
     struct AudioFifo
     {
+        void beginBlock(unsigned numSamples) noexcept;
         void push(float input, float wet) noexcept;
+        void publish() noexcept { written.store(cursor, std::memory_order_release); }
+        unsigned position() const noexcept { return written.load(std::memory_order_acquire); }
         bool pull(std::vector<float>& inputBlock, std::vector<float>& wetBlock, int numSamples) const;
         void clear() noexcept;
 
@@ -76,6 +80,8 @@ public:
         };
         static constexpr unsigned capacity = 2 * fftSize;
         std::array<Frame, capacity> frames;
+        unsigned cursor = 0; // audio thread only
+        std::atomic<unsigned> reserved { 0 };
         std::atomic<unsigned> written { 0 };
     };
 
@@ -103,11 +109,15 @@ private:
     Parameter modRate     = *apvts.getRawParameterValue("modRate");
     Parameter modDepth    = *apvts.getRawParameterValue("modDepth");
     Parameter damping     = *apvts.getRawParameterValue("damping");
+    Parameter earlyLate   = *apvts.getRawParameterValue("earlyLate");
+    Parameter bassDecay   = *apvts.getRawParameterValue("bassDecay");
+    Parameter bassCrossover = *apvts.getRawParameterValue("bassCrossover");
     juce::AudioProcessorParameter* const bypass = apvts.getParameter("bypass");
 
     std::atomic<float> inputLevel { 0.0f };
     std::atomic<float> outputLevel { 0.0f };
     std::atomic<float> lastDuckingGain { 1.0f };
+    std::atomic<double> scopeSampleRate { 44100.0 };
     float meterDbPerSample = 0.0f;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(SirenXAudioProcessor)

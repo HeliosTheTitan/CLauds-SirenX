@@ -48,9 +48,11 @@ public:
         for (size_t i = 0; i < tank.size(); ++i)
         {
             tank[i].delay.clear();
-            tank[i].low = 0.0f;
+            tank[i].low = tank[i].bass = 0.0f;
             tank[i].phase = std::fmod (0.61803398875 * static_cast<double> (i), 1.0);
+            tank[i].nextLfo = std::sin (juce::MathConstants<float>::twoPi * static_cast<float> (tank[i].phase));
         }
+        lfoCountdown = 0;
         highPass = {};
         lowPass = {};
         envelope = 0.0f;
@@ -59,22 +61,27 @@ public:
         initialise = dirty = true;
     }
 
-    void setDecayTime (float s)  { update (decay, s, 0.1f, 10.0f); }
+    void setDecayTime (float s)  { feedbackDirty |= update (decay, s, 0.1f, 15.0f); }
     void setPreDelay (float ms)  { update (preMs, ms, 0.0f, 500.0f); }
-    void setSize (float x)       { update (size, x); }
+    void setSize (float x)       { feedbackDirty |= update (size, x); }
     void setMix (float x)        { update (mix, x); }
     void setStereoWidth (float x) { update (width, x, 0.0f, 2.0f); }
     void setLowCut (float hz)    { update (lowCut, hz, 20.0f, 2000.0f); }
     void setHighCut (float hz)   { update (highCut, hz, 200.0f, 20000.0f); }
     void setDucking (float x)    { update (ducking, x); }
     void setDiffusion (float x)  { update (diffusion, x); }
-    void setDamping (float x)    { update (damping, x); }
+    void setDamping (float x)    { feedbackDirty |= update (damping, x); }
     void setModRate (float hz)   { update (modRate, hz, 0.05f, 2.0f); }
     void setModDepth (float x)   { update (modDepth, x); }
+
+    void setEarlyLate (float x)       { update (balance, x); }
+    void setBassDecay (float ratio)   { feedbackDirty |= update (bassDecay, ratio, 0.5f, 1.5f); }
+    void setBassCrossover (float hz)  { update (bassHz, hz, 80.0f, 800.0f); }
 
     void setCharacter (int index)
     {
         const auto next = std::clamp (index, 0, 2);
+        feedbackDirty |= next != character;
         dirty |= next != character;
         character = next;
     }
@@ -194,8 +201,9 @@ private:
         // through repeated trips around the tank than a two-point lerp.
         float cubic (float samples) const
         {
-            const auto n = static_cast<size_t> (samples);
-            const auto t = samples - static_cast<float> (n);
+            const auto whole = static_cast<int> (samples);
+            const auto n = static_cast<size_t> (whole);
+            const auto t = samples - static_cast<float> (whole);
             const auto a = read (n - 1), b = read (n), c = read (n + 1), d = read (n + 2);
             return b + t * ((c - b) + (t - 1.0f) *
                 ((a - 2.0f * b + c) * 0.5f + (t + 1.0f) * (d - 3.0f * (c - b) - a) / 6.0f));
@@ -213,7 +221,10 @@ private:
 
         float modulated (const Transition& time, float scale, float offset) const
         {
-            const auto target = cubic (static_cast<float> (static_cast<int> (time.to * scale + 0.5f)) + offset);
+            const auto length = static_cast<int> (time.to * scale + 0.5f);
+            if (time.fraction >= 1.0f && juce::exactlyEqual (offset, 0.0f))
+                return read (static_cast<size_t> (length));
+            const auto target = cubic (static_cast<float> (length) + offset);
             if (time.fraction >= 1.0f) return target;
             const auto old = cubic (static_cast<float> (static_cast<int> (time.from * scale + 0.5f)) + offset);
             return old + (target - old) * time.fraction;
@@ -265,9 +276,37 @@ private:
     {
         Delay delay;
         double phase = 0;
-        float low = 0;
-        Ramp bass, treble, send;
+        float lfo = 0, lfoStep = 0, nextLfo = 0;
+        float low = 0, bass = 0;
     };
+
+    // All feedback gains use the same fade. Interpolating one contiguous
+    // bank from two stable endpoints also avoids accumulating rounding error.
+    struct Gains
+    {
+        Frame mid {}, bassOffset {}, treble {}, send {};
+    };
+
+    static void interpolate (Frame& out, const Frame& from, const Frame& to, float t)
+    {
+        for (size_t i = 0; i < lines; ++i)
+            out[i] = from[i] + (to[i] - from[i]) * t;
+    }
+
+    void advanceGains()
+    {
+        if (! gainFade.isSmoothing()) return;
+        const auto t = gainFade.getNextValue();
+        if (! gainFade.isSmoothing())
+        {
+            gains = nextGains;
+            return;
+        }
+        interpolate (gains.mid, oldGains.mid, nextGains.mid, t);
+        interpolate (gains.treble, oldGains.treble, nextGains.treble, t);
+        interpolate (gains.bassOffset, oldGains.bassOffset, nextGains.bassOffset, t);
+        interpolate (gains.send, oldGains.send, nextGains.send, t);
+    }
 
     struct Voice
     {
@@ -287,12 +326,14 @@ private:
     static constexpr Frame lengths48 { 641, 811, 953, 1019, 1213, 1367, 1429, 1553,
                                       1663, 1801, 2011, 2129, 2281, 2467, 2633, 2851 };
 
-    void update (float& parameter, float value, float minimum = 0, float maximum = 1)
+    bool update (float& parameter, float value, float minimum = 0, float maximum = 1)
     {
-        if (! std::isfinite (value)) return;
+        if (! std::isfinite (value)) return false;
         const auto next = std::clamp (value, minimum, maximum);
-        dirty |= ! juce::approximatelyEqual (next, parameter);
+        if (juce::approximatelyEqual (next, parameter)) return false;
         parameter = next;
+        dirty = true;
+        return true;
     }
 
     void target (Ramp& ramp, float value, double seconds = 0.025) const
@@ -331,28 +372,52 @@ private:
         target (lp, warp (highCut));
         target (speed, modRate / rate);
         target (depth, modDepth * voice.excursionMs * rate * 0.001f, 0.100);
-        target (earlyGain, voice.reflections);
+        // Centre retains the factory voicing. Attenuate only the opposite
+        // field on either side, keeping both engines running for automation.
+        target (earlyGain, voice.reflections * std::min (1.0f, 2.0f * (1.0f - balance)));
+        target (lateGain, std::min (1.0f, 2.0f * balance));
         const auto density = diffusion + voice.diffusionBias * diffusion * (1 - diffusion) * 2;
         const auto angle = density * juce::MathConstants<float>::halfPi;
         target (direct, std::cos (angle));
         target (diffuse, std::sin (angle));
 
-        // Each path loses 60 dB over the requested decay time at low
-        // frequencies, independently of size. A complementary shelf shortens
-        // high-frequency decay. Neither band can feed back above unity.
+        // The bass shelf and treble damping share one mid-band gain.
+        const auto lowSplit = warp (bassHz);
+        target (bassSplit, lowSplit / (1.0f + lowSplit));
         const auto split = warp (voice.crossover);
         target (crossover, split / (1.0f + split));
+        if (initialise || feedbackDirty)
+        {
+            updateGains (voice, scale);
+            feedbackDirty = false;
+        }
+        dirty = initialise = false;
+    }
+
+    void updateGains (const Voice& voice, float scale)
+    {
+        // Allocate -60 dB per RT60 in each band using the path length.
+        // Absolute gains stay below unity even with extended bass decay.
         for (size_t i = 0; i < lines; ++i)
         {
             const auto seconds = lengths48[i] * scale / 48000.0f;
             const auto logGain = -6.90775528f * seconds / decay;
             const auto gain = std::exp (logGain);
-            target (tank[i].bass, gain, 0.040);
-            target (tank[i].treble, std::exp (logGain * (1 + voice.hfLoss * damping * damping)), 0.040);
+            nextGains.mid[i] = gain;
+            nextGains.bassOffset[i] = std::exp (logGain / bassDecay) - gain;
+            nextGains.treble[i] = std::exp (logGain * (1 + voice.hfLoss * damping * damping));
             // Compensate for the energy accumulated over repeated returns.
-            target (tank[i].send, std::sqrt (1.0f - gain * gain), 0.040);
+            nextGains.send[i] = std::sqrt (1.0f - gain * gain);
         }
-        dirty = initialise = false;
+        gainFade.reset (rate, 0.040);
+        if (initialise)
+            gains = nextGains;
+        else
+        {
+            oldGains = gains;
+            gainFade.setCurrentAndTargetValue (0);
+            gainFade.setTargetValue (1);
+        }
     }
 
     // Normalised Walsh-Hadamard scattering costs only adds and subtracts
@@ -378,7 +443,27 @@ private:
         static constexpr Frame leftSign { 1, 1, -1, 1, 1, -1, 1, -1, -1, 1, -1, -1, 1, -1, -1, 1 };
         static constexpr Frame rightSign { -1, 1, 1, -1, 1, -1, -1, -1, 1, 1, -1, 1, -1, -1, 1, 1 };
 
-        const auto frequency = speed.getNextValue();
+        // The fastest LFO is under 3 Hz. Interpolate short sine segments
+        // instead of calling sin once per line per sample. Endpoints use
+        // double-precision phase so arbitrarily long tails cannot drift.
+        constexpr int period = 16;
+        if (lfoCountdown == 0)
+        {
+            const auto advance = speed.skip (period) * period;
+            for (size_t i = 0; i < lines; ++i)
+            {
+                auto& line = tank[i];
+                line.lfo = line.nextLfo;
+                line.phase += advance * rateRatios[i];
+                if (line.phase >= 1.0) line.phase -= 1.0;
+                line.nextLfo = std::sin (juce::MathConstants<float>::twoPi * static_cast<float> (line.phase));
+                line.lfoStep = (line.nextLfo - line.lfo) / period;
+            }
+            lfoCountdown = period;
+        }
+        --lfoCountdown;
+        advanceGains();
+        const auto bassCorner = bassSplit.getNextValue();
         const auto excursion = depth.getNextValue();
         const auto split = crossover.getNextValue();
         Frame feedback;
@@ -386,23 +471,26 @@ private:
         for (size_t i = 0; i < lines; ++i)
         {
             auto& line = tank[i];
-            line.phase += frequency * rateRatios[i];
-            if (line.phase >= 1.0) line.phase -= 1.0;
-            const auto mod = std::sin (juce::MathConstants<float>::twoPi * static_cast<float> (line.phase));
-            const auto sample = line.delay.modulated (room, lengths48[i], excursion * mod);
+            line.lfo += line.lfoStep;
+            const auto sample = line.delay.modulated (room, lengths48[i], excursion * line.lfo);
             output[0] += sample * leftSign[i];
             output[1] += sample * rightSign[i];
 
             const auto delta = (sample - line.low) * split;
-            const auto bass = line.low + delta;
-            line.low = bass + delta;
-            feedback[i] = line.bass.getNextValue() * bass + line.treble.getNextValue() * (sample - bass);
+            const auto lowMid = line.low + delta;
+            line.low = lowMid + delta;
+            const auto bassDelta = (sample - line.bass) * bassCorner;
+            const auto bass = line.bass + bassDelta;
+            line.bass = bass + bassDelta;
+            feedback[i] = gains.mid[i] * lowMid
+                        + gains.treble[i] * (sample - lowMid)
+                        + gains.bassOffset[i] * bass;
         }
         scatter (feedback);
         for (size_t i = 0; i < lines; ++i)
         {
             // Break symmetric return paths with a fixed row permutation.
-            const auto excitation = input[i % 2] * sendSign[i] * tank[i].send.getNextValue();
+            const auto excitation = input[i % 2] * sendSign[i] * gains.send[i];
             tank[i].delay.push (feedback[(5 * i + 3) % lines] + excitation);
         }
         return { output[0] * 0.25f, output[1] * 0.25f };
@@ -439,8 +527,8 @@ private:
             early[0] += weights[i] * reflections[i % 2].tap (room, leftTimes[i]);
             early[1] += weights[i] * reflections[1 - i % 2].tap (room, rightTimes[i]);
         }
-        const auto gain = earlyGain.getNextValue();
-        return { output[0] + gain * early[0], output[1] + gain * early[1] };
+        const auto e = earlyGain.getNextValue(), l = lateGain.getNextValue();
+        return { l * output[0] + e * early[0], l * output[1] + e * early[1] };
     }
 
     std::array<Delay, 2> preDelay, reflections;
@@ -450,6 +538,11 @@ private:
     CutFilter highPass, lowPass;
     Ramp hp, lp, spread, blend, amount, speed, depth, crossover, earlyGain, direct, diffuse;
 
+    Gains gains, oldGains, nextGains;
+    bool feedbackDirty = true;
+    Ramp bassSplit, lateGain, gainFade;
+    int lfoCountdown = 0;
+    float balance = 0.5f, bassDecay = 1.0f, bassHz = 250.0f;
     float rate = 0, attack = 0, release = 0, envelope = 0, duckGain = 1;
     Stereo lastWet {};
 

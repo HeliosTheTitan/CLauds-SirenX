@@ -28,6 +28,7 @@
       <FILE id="SirnAR01" name="Artwork.h" compile="0" resource="0" file="Source/Artwork.h"/>
       <FILE id="SirnPR01" name="Presets.h" compile="0" resource="0" file="Source/Presets.h"/>
       <FILE id="SirnRD01" name="ResponseDisplay.h" compile="0" resource="0" file="Source/ResponseDisplay.h"/>
+      <FILE id="SirnDM01" name="DisplayModel.h" compile="0" resource="0" file="Source/DisplayModel.h"/>
       <FILE id="SirnRE01" name="ReverbEngine.h" compile="0" resource="0" file="Source/ReverbEngine.h"/>
     </GROUP>
   </MAINGROUP>

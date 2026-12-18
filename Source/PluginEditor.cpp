@@ -21,7 +21,7 @@ struct Control
 };
 
 constexpr Control controls[] {
-    { "decayTime",   "DECAY",     " s",  1, "Target time for the low-frequency tail to drop by 60 dB." },
+    { "decayTime",   "DECAY",     " s",  1, "Target time for the mid-band tail to drop by 60 dB." },
     { "preDelay",    "PRE-DELAY", " ms", 0, "Time between the dry attack and the start of the reverb." },
     { "size",        "SIZE",      "%",   1, "Adjust reflection spacing and the scale of the space." },
     { "stereoWidth", "WIDTH",     "%",   0, "Stereo width of the wet signal. 0% is mono." },
@@ -32,7 +32,10 @@ constexpr Control controls[] {
     { "diffusion",   "DIFFUSION", "%",   1, "Spread reflections into a smoother, denser tail." },
     { "damping",     "DAMPING",   "%",   1, "Increase absorption to shorten the high-frequency decay." },
     { "modRate",     "MOD RATE",  " Hz", 2, "Speed of the delay network modulation." },
-    { "modDepth",    "MOD DEPTH", "%",   1, "Amount of pitch movement in the reverb tail." }
+    { "modDepth",    "MOD DEPTH", "%",   1, "Amount of pitch movement in the reverb tail." },
+    { "bassDecay", "BASS DECAY", "%", 0, "Bass decay relative to Decay. 100% follows the main tail." },
+    { "bassCrossover", "BASS CROSSOVER", " Hz", 0, "Transition frequency for the bass decay adjustment." },
+    { "earlyLate", "EARLY / LATE", "%", 1, "0% isolates reflections, 50% gives the model balance, 100% isolates the late field." }
 };
 
 using Snapshot = std::array<float, std::size (controls) + 1>;
@@ -41,7 +44,7 @@ Snapshot presetValues (int index)
 {
     const auto& p = Factory::bank[index];
     return { p.decay, p.preDelay, p.size, p.width, p.lowCut, p.highCut, p.ducking, p.mix,
-             p.diffusion, p.damping, p.rate, p.depth, p.character };
+             p.diffusion, p.damping, p.rate, p.depth, p.bassDecay, p.bassCrossover, p.earlyLate, p.character };
 }
 
 void change (RangedAudioParameter& p, float value)
@@ -131,7 +134,10 @@ public:
             {
                 s.setSliderStyle (Slider::LinearHorizontal);
                 s.setTextBoxStyle (Slider::TextBoxRight, false, 76, 26);
-                s.setBounds (622 + int (i % 2) * 230, 255 + int ((i - 8) / 2) * 77, 210, 32);
+                if (i == 14)
+                    s.setBounds (746, 174, 316, 32);
+                else
+                    s.setBounds (622 + int (i % 2) * 230, 234 + int ((i - 8) / 2) * 55, 210, 30);
             }
             attachments[i] = std::make_unique<SliderParameterAttachment> (*parameters[i], s);
             s.textFromValueFunction = [digits = c.decimals] (double v) { return String (v, digits); };
@@ -141,7 +147,7 @@ public:
         parameters.back() = state.getParameter ("character");
         setupHeader();
         setupModels();
-        timerCallback();
+        refreshPanel();
         startTimerHz (30);
     }
 
@@ -154,8 +160,30 @@ public:
     void paint (Graphics& g) override
     {
         g.fillAll (Skin::panel);
+        if (g.clipRegionIntersects ({ 0, 341, 604, 47 }))
+        {
+            g.setColour (inset);
+            g.fillRect (0, 341, 604, 47);
+            text (g, "DUCKING", { 20, 341, 92, 47 }, 14, white, true, Justification::centredLeft);
+            const float gain = Decibels::gainToDecibels (processor.getDuckingGain());
+            segments (g, 119, 359, 75, -gain / 24, true);
+            text (g, String (gain, 1) + " dB", { 501, 341, 79, 47 }, 15, grey, true, Justification::centredRight);
+        }
+        if (g.clipRegionIntersects ({ 0, 563, designWidth, 57 }))
+        {
+            meter (g, 28, "IN", processor.getInputLevel());
+            meter (g, 652, "OUT", processor.getOutputLevel());
+            g.setColour (grey);
+            Artwork::solar (g, 456, 591);
+            text (g, "SOLAR PRODUCTIONS", { 477, 562, 168, 58 }, 13, grey, true, Justification::centredLeft);
+        }
+        if (! g.clipRegionIntersects ({ 0, 0, designWidth, 70 })
+            && ! g.clipRegionIntersects ({ 604, 70, 476, 318 })
+            && ! g.clipRegionIntersects ({ 0, 388, designWidth, 175 })
+            && ! g.clipRegionIntersects ({ 0, 340, 604, 1 }))
+            return;
         g.setColour (inset);
-        g.fillRect (0, 70, 604, 318);
+        g.fillRect (0, 70, 604, 270);
         g.setColour (Colour (0xff0e141e));
         g.fillRect (605, 70, 475, 318);
         g.setGradientFill (ColourGradient (Colour (0xff202b3c), 0, 388,
@@ -167,7 +195,7 @@ public:
             g.fillRect (0, y, designWidth, 1);
         g.fillRect (604, 70, 1, 318);
         g.fillRect (0, 340, 604, 1);
-        g.fillRect (628, 205, 428, 1);
+        g.fillRect (628, 207, 428, 1);
         g.fillRect (1001, 18, 1, 34);
         for (auto x : { 540, 936 })
             g.fillRect (x, 410, 1, 130);
@@ -180,26 +208,17 @@ public:
         g.drawRoundedRectangle (363.5f, 15.5f, 353, 39, 5, 1);
         for (int x : { 404, 675 }) g.fillRect (x, 21, 1, 28);
 
-        text (g, "REVERB MODEL", { 628, 81, 200, 28 }, 15, white, true, Justification::centredLeft);
+        text (g, "REVERB MODEL", { 628, 76, 200, 28 }, 15, white, true, Justification::centredLeft);
         text (g, "0" + String (1 + int (processor.getCharacter())) + "   /   03",
-              { 935, 81, 121, 28 }, 15, grey, true, Justification::centredRight);
+              { 935, 76, 121, 28 }, 15, grey, true, Justification::centredRight);
         for (size_t i = 0; i < sliders.size(); ++i)
         {
-            auto bounds = sliders[i].getBounds().withHeight (22).translated (0, -22);
+            auto bounds = i == 14 ? Rectangle<int> (622, 179, 132, 22)
+                                  : sliders[i].getBounds().withHeight (22).translated (0, i < 8 ? -22 : -19);
             text (g, controls[i].title, bounds.reduced (6, 0), 15, white, true,
                   i < 8 ? Justification::centred : Justification::centredLeft);
         }
 
-        text (g, "DUCKING", { 20, 341, 92, 47 }, 14, white, true, Justification::centredLeft);
-        const float gain = Decibels::gainToDecibels (processor.getDuckingGain());
-        segments (g, 119, 359, 75, -gain / 24, true);
-        text (g, String (gain, 1) + " dB", { 501, 341, 79, 47 }, 15, grey, true, Justification::centredRight);
-
-        meter (g, 28, "IN", processor.getInputLevel());
-        meter (g, 652, "OUT", processor.getOutputLevel());
-        g.setColour (grey);
-        Artwork::solar (g, 456, 591);
-        text (g, "SOLAR PRODUCTIONS", { 477, 562, 168, 58 }, 13, grey, true, Justification::centredLeft);
     }
 
 private:
@@ -214,6 +233,7 @@ private:
     std::array<Key, 3> models;
     TooltipWindow tips { this, 700 };
     int lastCharacter = -1, shownPreset = -1;
+    std::array<int, 3> meterValues {};
     bool edited = false;
     bool bypassed = false;
 
@@ -277,7 +297,7 @@ private:
         {
             auto& p = *state.getParameter ("bypass");
             change (p, p.getValue() > 0.5f ? 0.0f : 1.0f);
-            timerCallback();
+            refreshPanel();
         });
         power.draw = [this] (Graphics& g, bool over)
         {
@@ -294,22 +314,22 @@ private:
         for (size_t i = 0; i < models.size(); ++i)
         {
             auto& key = models[i];
-            setupKey (key, names[i], { 628 + int (i) * 145, 117, 138, 69 }, [this, i]
+            setupKey (key, names[i], { 628 + int (i) * 145, 108, 138, 60 }, [this, i]
             {
                 processor.setCharacter (static_cast<SirenXAudioProcessor::ReverbCharacter> (i));
-                timerCallback();
+                refreshPanel();
             });
             key.setTooltip (help[i]);
             key.draw = [this, i, icon = icons[i], name = names[i]] (Graphics& g, bool over)
             {
                 const bool active = int (i) == lastCharacter;
                 g.setColour (active ? blue : (over ? edge : button));
-                g.fillRoundedRectangle (0, 0, 138, 69, 4);
+                g.fillRoundedRectangle (0, 0, 138, 60, 4);
                 g.setColour (active ? ice : edge.brighter (0.1f));
-                g.drawRoundedRectangle (0.5f, 0.5f, 137, 68, 4, 1);
+                g.drawRoundedRectangle (0.5f, 0.5f, 137, 59, 4, 1);
                 g.setColour (active ? inset : grey);
-                Artwork::stroke (g, *icon, 69, 23, 1, 1.65f);
-                text (g, name, { 0, 38, 138, 23 }, 15, active ? inset : white, true);
+                Artwork::stroke (g, *icon, 69, 19, 0.94f, 1.65f);
+                text (g, name, { 0, 32, 138, 23 }, 15, active ? inset : white, true);
             };
         }
     }
@@ -353,7 +373,7 @@ private:
         for (size_t i = 0; i < parameters.size(); ++i)
             change (*parameters[i], values[i]);
         browse.repaint();
-        timerCallback();
+        refreshPanel();
     }
 
     void load (int preset) { apply (presetValues (preset), preset); }
@@ -380,6 +400,12 @@ private:
     }
 
     void timerCallback() override
+    {
+        if (isShowing())
+            refreshPanel();
+    }
+
+    void refreshPanel()
     {
         slotA.setToggleState (! processor.usingB, dontSendNotification);
         slotB.setToggleState (processor.usingB, dontSendNotification);
@@ -408,8 +434,15 @@ private:
             browse.repaint();
         }
         display.refresh();
-        repaint (0, 341, 604, 47);
-        repaint (0, 563, designWidth, 57);
+        // Only invalidate visible meter changes. Silence or a stopped host
+        // must not repaint the editor continuously.
+        const auto tenths = [] (float v) { return roundToInt (10 * Decibels::gainToDecibels (v)); };
+        const std::array<int, 3> levels { tenths (processor.getDuckingGain()),
+                                        tenths (processor.getInputLevel()), tenths (processor.getOutputLevel()) };
+        if (levels[0] != meterValues[0]) repaint (116, 352, 465, 26);
+        if (levels[1] != meterValues[1]) repaint (73, 578, 349, 26);
+        if (levels[2] != meterValues[2]) repaint (697, 578, 349, 26);
+        meterValues = levels;
     }
 };
 

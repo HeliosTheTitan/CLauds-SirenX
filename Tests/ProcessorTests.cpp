@@ -1,7 +1,9 @@
 // Exercise the host-facing processor without an audio device or editor.
 #include "PluginProcessor.h"
+#include "DisplayModel.h"
 #include "Presets.h"
 #include <cmath>
+#include <complex>
 #include <cstring>
 #include <iostream>
 #include <iterator>
@@ -142,8 +144,64 @@ void checkImpulse()
     }
 }
 
+void wetCuts()
+{
+    // Three coherent tones. Change one cut at a time after a wide-open reference.
+    constexpr int section = 14400;
+    const auto phase = [](int hz, int i) { return juce::MathConstants<double>::twoPi * hz * i / 48000.0; };
+    Buffer input(2, section * 3);
+    for (int i = 0; i < input.getNumSamples(); ++i)
+        for (int ch = 0; ch < 2; ++ch)
+            input.setSample(ch, i, static_cast<float>(0.1 * (std::sin(phase(100, i))
+                + std::sin(phase(1000, i) + ch) + std::sin(phase(10000, i)))));
+
+    auto render = [&](float mix)
+    {
+        SirenXAudioProcessor p;
+        set(p, {{"mix", mix}, {"decayTime", 0.1f}, {"preDelay", 0}, {"modDepth", 0}});
+        prepare(p, 48000);
+        Buffer audio(input);
+        for (int k = 0; k < 3; ++k)
+        {
+            set(p, {{"lowCut", k == 1 ? 500.0f : 20.0f}, {"highCut", k == 2 ? 2500.0f : 20000.0f}});
+            Buffer part(audio.getArrayOfWritePointers(), 2, k * section, section);
+            process(p, part);
+        }
+        return audio;
+    };
+    const auto wet = render(100), dry = render(0), half = render(50);
+    for (int ch = 0; ch < 2; ++ch)
+    {
+        require(std::memcmp(dry.getReadPointer(ch), input.getReadPointer(ch),
+                            static_cast<size_t>(input.getNumSamples()) * sizeof(float)) == 0,
+                "Automated cuts altered the dry signal");
+        for (int i = 0; i < input.getNumSamples(); ++i)
+            require(std::abs(half.getSample(ch, i) - 0.5f * (input.getSample(ch, i) + wet.getSample(ch, i))) < 1.0e-6f,
+                    "Cuts affected the dry component at partial mix");
+    }
+
+    // Measure the final 100 ms of each section after the filter ramps settle.
+    auto magnitude = [&](int k, int hz)
+    {
+        double power = 0;
+        for (int ch = 0; ch < 2; ++ch)
+        {
+            std::complex<double> tone {};
+            for (int i = (k + 1) * section - 4800; i < (k + 1) * section; ++i)
+                tone += static_cast<double>(wet.getSample(ch, i)) * std::polar(1.0, -phase(hz, i));
+            power += std::norm(tone);
+        }
+        return std::sqrt(power);
+    };
+    require(magnitude(1, 100) < 0.12 * magnitude(0, 100), "Low cut did not attenuate 100 Hz");
+    require(magnitude(2, 10000) < 0.12 * magnitude(0, 10000), "High cut did not attenuate 10 kHz");
+    for (int k : { 1, 2 })
+        require(magnitude(k, 1000) > 0.9 * magnitude(0, 1000), "Wet passband lost at 1 kHz");
+}
+
 void controls()
 {
+    wetCuts();
     const auto mono = impulse({{"stereoWidth", 0}});
     const auto stereo = impulse({{"stereoWidth", 100}});
     auto sideEnergy = [](const Buffer& audio)
@@ -238,10 +296,79 @@ void automation()
     }
 }
 
+void displayModel()
+{
+    using namespace DisplayModel;
+    // Every legal knob position must keep both handles and the full -72 dB
+    // endpoint visible. The drag projection has to invert the time scale.
+    for (int ms = 0; ms <= 500; ++ms)
+    {
+        float previous = 0;
+        for (int step = 1; step <= 150; ++step)
+        {
+            DecayAxis axis { float(ms) * 0.001f, float(step) * 0.1f };
+            require(axis.start() >= 0 && axis.start() < axis.handle()
+                    && axis.handle() < axis.end() && axis.end() <= 1, "Envelope clipped");
+            require(axis.handle() > previous, "Decay handle jumped backwards");
+            require(std::abs(axis.decayAt(axis.handle()) - axis.decay) < 0.001f, "Inconsistent drag scale");
+            previous = axis.handle();
+        }
+    }
+
+    SpectrumBands filter;
+    for (const float rate : { 32000.0f, 44100.0f, 48000.0f, 96000.0f, 192000.0f })
+    {
+        filter.prepare(rate);
+        SpectrumBands::Bins power {};
+        SpectrumBands::Levels db;
+        db.fill(-90);
+        power[static_cast<size_t>(std::round(4000.0f * 2048 / rate))] = 0.25f;
+        filter.measure(power, db);
+        const auto peak = std::max_element(db.begin(), db.end());
+        const auto hz = frequencyAt(float(peak - db.begin()) / float(db.size() - 1));
+        require(std::abs(hz - 4000) < 350, "Scope peak shifted");
+        require(peak[-1] > -90 && peak[1] > -90, "Isolated jagged bin");
+        const auto initial = *peak;
+        power.fill(0);
+        filter.measure(power, db);
+        require(*peak < initial && *peak > -90, "Missing scope release");
+        for (float v : db)
+            require(std::isfinite(v) && v >= -90 && v <= 0, "Scope level outside grid");
+    }
+}
+
+void extended()
+{
+    const auto early = impulse({{"earlyLate", 0}});
+    const auto late = impulse({{"earlyLate", 100}});
+    require(energy(early, 24000) < 1.0e-8 && energy(late, 24000) > 1.0e-5, "Early/late isolation failed");
+
+    // Measure an actual long impulse at a low sample rate to keep tests fast.
+    SirenXAudioProcessor p;
+    set(p, {{"mix", 100}, {"preDelay", 0}, {"decayTime", 15}, {"earlyLate", 100},
+            {"damping", 0}, {"modDepth", 0}, {"highCut", 7000}});
+    constexpr int rate = 16000;
+    prepare(p, rate);
+    Buffer audio(2, rate * 8);
+    audio.clear();
+    audio.setSample(0, 0, 1);
+    process(p, audio);
+    const auto decayDb = 10 * std::log10(energy(audio, rate) / energy(audio, 6 * rate));
+    require(decayDb > 18 && decayDb < 22, "15 s setting did not give a 20 dB drop over 5 s");
+    require(p.getTailLengthSeconds() >= 23, "Tail reporting ignores bass extension");
+
+    const auto longBass = impulse({{"bassDecay", 150}, {"bassCrossover", 800}, {"highCut", 250}});
+    const auto shortBass = impulse({{"bassDecay", 50}, {"bassCrossover", 800}, {"highCut", 250}});
+    const auto narrow = impulse({{"bassDecay", 150}, {"bassCrossover", 80}, {"highCut", 250}});
+    require(energy(longBass, 24000) > 4 * energy(shortBass, 24000), "Bass decay ineffective");
+    require(energy(longBass, 24000) > energy(narrow, 24000), "Crossover ineffective");
+}
+
 void state()
 {
     SirenXAudioProcessor source, restored;
-    const Settings settings {{"character", 1}, {"decayTime", 3.4f}, {"preDelay", 217},
+    const Settings settings {{"character", 1}, {"decayTime", 14.7f}, {"earlyLate", 77},
+                             {"bassDecay", 135}, {"bassCrossover", 335}, {"preDelay", 217},
                              {"diffusion", 46}, {"damping", 80}, {"modRate", 1.5f},
                              {"modDepth", 85}, {"bypass", 1}};
     set(source, settings);
@@ -275,7 +402,8 @@ void state()
         require(parameter && std::abs(parameter->load() - value) < 0.001f,
                 std::string("Legacy state mismatch for ") + id);
     }
-    for (const auto* id : { "diffusion", "damping", "modRate", "modDepth", "bypass" })
+    for (const auto* id : { "diffusion", "damping", "modRate", "modDepth", "bypass",
+                            "earlyLate", "bassDecay", "bassCrossover" })
     {
         auto* parameter = restored.getAPVTS().getParameter(id);
         require(std::abs(parameter->getValue() - parameter->getDefaultValue()) < 0.001f,
@@ -306,6 +434,8 @@ int main(int argc, char** argv)
         else if (test == "dynamics") dynamics();
         else if (test == "automation") automation();
         else if (test == "state") state();
+        else if (test == "display") displayModel();
+        else if (test == "extended") extended();
         else throw std::runtime_error("Unknown test name");
     }
     catch (const std::exception& error)

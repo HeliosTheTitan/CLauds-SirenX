@@ -50,6 +50,7 @@ target_sources(SirenX
         Source/Artwork.h
         Source/Presets.h
         Source/ResponseDisplay.h
+        Source/DisplayModel.h
         Source/ReverbEngine.h
 )
 
@@ -96,7 +97,7 @@ if(SIRENX_BUILD_TESTS)
     target_link_libraries(SirenXTests PRIVATE SirenX)
     target_include_directories(SirenXTests PRIVATE Source $<TARGET_PROPERTY:SirenX,INCLUDE_DIRECTORIES>)
     target_compile_definitions(SirenXTests PRIVATE $<TARGET_PROPERTY:SirenX,COMPILE_DEFINITIONS>)
-    foreach(test IN ITEMS routing impulse controls dynamics automation state)
+    foreach(test IN ITEMS routing impulse controls dynamics automation state display extended)
         add_test(NAME SirenX.${test} COMMAND SirenXTests ${test})
     endforeach()
 endif()

@@ -9,6 +9,7 @@ struct Preset
     const char* description;
     float decay, preDelay, size, mix, width, highCut, lowCut, ducking, character;
     float diffusion = 75, damping = 45, rate = 0.35f, depth = 25;
+    float bassDecay = 100, bassCrossover = 250, earlyLate = 50;
 };
 
 inline constexpr Preset bank[] {
@@ -101,5 +102,11 @@ inline constexpr Preset bank[] {
       8.5f, 100.0f, 100.0f, 60.0f, 160.0f, 16000.0f, 150.0f, 0.0f, 0 },
     { "Black Hole", "Extreme", "Gravity-defying, heavy bass reverb.",
       10.0f, 500.0f, 100.0f, 100.0f, 200.0f, 3000.0f, 20.0f, 0.0f, 1 },
+    { "North Atlantic", "Extended", "Long, airy wash with a shorter low end for sparse chords.",
+      13.5f, 74, 96, 39, 144, 13200, 86, 16, 2, 96, 27, 0.16f, 33, 62, 320, 78 },
+    { "Stone Nave", "Extended", "Deep, sustained bass with a softer treble decay.",
+      8.8f, 43, 89, 35, 112, 7900, 44, 8, 1, 88, 60, 0.24f, 18, 137, 180, 57 },
+    { "Near Field", "Extended", "Close reflections and a restrained tail for percussion.",
+      0.8f, 8, 37, 29, 108, 16200, 145, 0, 2, 54, 42, 0.55f, 7, 79, 385, 16 },
 };
 }
