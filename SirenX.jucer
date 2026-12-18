@@ -4,8 +4,8 @@
               addUsingNamespaceToJuceHeader="0" jucerFormatVersion="1" version="1.0.0"
               companyName="Solar Productions" companyCopyright="Solar Productions 2024"
               companyWebsite="https://solarproductions.audio" companyEmail="info@solarproductions.audio"
-              pluginFormats="buildVST3,buildAU,buildStandalone" pluginCharacteristicsValue="pluginWantsMidiIn"
-              pluginName="SirenX" pluginDesc="Convolution Reverb Plugin"
+              pluginFormats="buildVST3,buildAU,buildStandalone" pluginCharacteristicsValue=""
+              pluginName="SirenX" pluginDesc="Algorithmic Reverb Plugin"
               pluginManufacturer="Solar Productions" pluginManufacturerCode="Solr"
               pluginCode="Sirn" pluginChannelConfigs="{2, 2}" pluginIsSynth="0"
               pluginWantsMidiIn="0" pluginProducesMidiOut="0" pluginIsMidiEffectPlugin="0"
@@ -25,6 +25,9 @@
             file="Source/CustomLookAndFeel.h"/>
       <FILE id="SirnLF02" name="CustomLookAndFeel.cpp" compile="1" resource="0"
             file="Source/CustomLookAndFeel.cpp"/>
+      <FILE id="SirnAR01" name="Artwork.h" compile="0" resource="0" file="Source/Artwork.h"/>
+      <FILE id="SirnPR01" name="Presets.h" compile="0" resource="0" file="Source/Presets.h"/>
+      <FILE id="SirnRD01" name="ResponseDisplay.h" compile="0" resource="0" file="Source/ResponseDisplay.h"/>
       <FILE id="SirnRE01" name="ReverbEngine.h" compile="0" resource="0" file="Source/ReverbEngine.h"/>
     </GROUP>
   </MAINGROUP>

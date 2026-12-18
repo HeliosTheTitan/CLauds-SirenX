@@ -1,161 +1,92 @@
 /*
-  ==============================================================================
-    
-    SirenX - Algorithmic Reverb Plugin
-    Solar Productions
-    
-    PluginProcessor.cpp - Audio processing implementation
-    
-  ==============================================================================
+  SirenX - Algorithmic Reverb Plugin
+  Solar Productions
 */
 
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include "Presets.h"
+#include <iterator>
 
-//==============================================================================
 SirenXAudioProcessor::SirenXAudioProcessor()
     : AudioProcessor(BusesProperties()
                      .withInput("Input", juce::AudioChannelSet::stereo(), true)
                      .withOutput("Output", juce::AudioChannelSet::stereo(), true)),
       apvts(*this, nullptr, "PARAMETERS", createParameterLayout())
 {
-    apvts.addParameterListener("decayTime", this);
-    apvts.addParameterListener("preDelay", this);
-    apvts.addParameterListener("size", this);
-    apvts.addParameterListener("mix", this);
-    apvts.addParameterListener("stereoWidth", this);
-    apvts.addParameterListener("highCut", this);
-    apvts.addParameterListener("lowCut", this);
-    apvts.addParameterListener("ducking", this);
-    apvts.addParameterListener("character", this);
 }
 
-SirenXAudioProcessor::~SirenXAudioProcessor()
-{
-    apvts.removeParameterListener("decayTime", this);
-    apvts.removeParameterListener("preDelay", this);
-    apvts.removeParameterListener("size", this);
-    apvts.removeParameterListener("mix", this);
-    apvts.removeParameterListener("stereoWidth", this);
-    apvts.removeParameterListener("highCut", this);
-    apvts.removeParameterListener("lowCut", this);
-    apvts.removeParameterListener("ducking", this);
-    apvts.removeParameterListener("character", this);
-}
-
-//==============================================================================
 juce::AudioProcessorValueTreeState::ParameterLayout SirenXAudioProcessor::createParameterLayout()
 {
-    std::vector<std::unique_ptr<juce::RangedAudioParameter>> params;
-    
-    // Decay Time (0.1s to 10.0s) - Extended range for algorithmic reverb
-    params.push_back(std::make_unique<juce::AudioParameterFloat>(
-        juce::ParameterID{ "decayTime", 1 }, "Decay",
-        juce::NormalisableRange<float>(0.1f, 10.0f, 0.1f, 0.4f),
-        2.0f,
-        juce::AudioParameterFloatAttributes().withLabel("s")));
-    
-    // Pre Delay (0ms to 500ms)
-    params.push_back(std::make_unique<juce::AudioParameterFloat>(
-        juce::ParameterID{ "preDelay", 1 }, "Pre-Delay",
-        juce::NormalisableRange<float>(0.0f, 500.0f, 1.0f, 0.5f),
-        35.0f, // Default to 35ms
-        juce::AudioParameterFloatAttributes().withLabel("ms")));
+    juce::AudioProcessorValueTreeState::ParameterLayout layout;
 
-    // Size (0% to 100%)
-    params.push_back(std::make_unique<juce::AudioParameterFloat>(
-        juce::ParameterID{ "size", 1 }, "Size",
-        juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f),
-        50.0f,
-        juce::AudioParameterFloatAttributes().withLabel("%")));
-    
-    // Mix (0% to 100%)
-    params.push_back(std::make_unique<juce::AudioParameterFloat>(
-        juce::ParameterID{ "mix", 1 }, "Mix",
-        juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f),
-        50.0f,
-        juce::AudioParameterFloatAttributes().withLabel("%")));
-    
-    // Stereo Width (0% to 200%)
-    params.push_back(std::make_unique<juce::AudioParameterFloat>(
-        juce::ParameterID{ "stereoWidth", 1 }, "Width",
-        juce::NormalisableRange<float>(0.0f, 200.0f, 1.0f),
-        100.0f,
-        juce::AudioParameterFloatAttributes().withLabel("%")));
-    
-    // High Cut Filter
-    params.push_back(std::make_unique<juce::AudioParameterFloat>(
-        juce::ParameterID{ "highCut", 1 }, "High Cut",
-        juce::NormalisableRange<float>(200.0f, 20000.0f, 1.0f, 0.3f),
-        12000.0f, // Lower default for warmer sound
-        juce::AudioParameterFloatAttributes().withLabel("Hz")));
-    
-    // Low Cut Filter
-    params.push_back(std::make_unique<juce::AudioParameterFloat>(
-        juce::ParameterID{ "lowCut", 1 }, "Low Cut",
-        juce::NormalisableRange<float>(20.0f, 2000.0f, 1.0f, 0.3f),
-        20.0f,
-        juce::AudioParameterFloatAttributes().withLabel("Hz")));
-
-    // Ducking
-    params.push_back(std::make_unique<juce::AudioParameterFloat>(
-        juce::ParameterID{ "ducking", 1 }, "Ducking",
-        juce::NormalisableRange<float>(0.0f, 100.0f, 0.1f),
-        0.0f,
-        juce::AudioParameterFloatAttributes().withLabel("%")));
-
-    // Character (0 = Plate, 1 = Vintage, 2 = Modern)
-    params.push_back(std::make_unique<juce::AudioParameterChoice>(
-        juce::ParameterID{ "character", 1 }, "Character",
-        juce::StringArray{ "Plate", "Vintage", "Modern" },
-        2)); // Default to Modern
-    
-    return { params.begin(), params.end() };
-}
-
-//==============================================================================
-void SirenXAudioProcessor::parameterChanged(const juce::String& parameterID, float newValue)
-{
-    if (parameterID == "decayTime")
-        reverbEngine.setDecayTime(newValue);
-    else if (parameterID == "preDelay")
-        reverbEngine.setPreDelay(newValue);
-    else if (parameterID == "size")
-        reverbEngine.setSize(newValue / 100.0f);
-    else if (parameterID == "mix")
-        reverbEngine.setMix(newValue / 100.0f);
-    else if (parameterID == "stereoWidth")
-        reverbEngine.setStereoWidth(newValue / 100.0f);
-    else if (parameterID == "highCut")
-        reverbEngine.setHighCut(newValue);
-    else if (parameterID == "lowCut")
-        reverbEngine.setLowCut(newValue);
-    else if (parameterID == "ducking")
-        reverbEngine.setDucking(newValue / 100.0f);
-    else if (parameterID == "character")
+    auto addFloat = [&layout](juce::ParameterID id, const char* name, const char* unit,
+                              juce::NormalisableRange<float> range, float initial)
     {
-        currentCharacter = static_cast<ReverbCharacter>(static_cast<int>(newValue));
-        reverbEngine.setCharacter(static_cast<int>(newValue));
-    }
+        layout.add(std::make_unique<juce::AudioParameterFloat>(
+            id, name, range, initial, juce::AudioParameterFloatAttributes().withLabel(unit)));
+    };
+
+    // Keep the original parameter IDs, ordering and normalisation for automation.
+    addFloat({ "decayTime", 1 },   "Decay",     "s",  { 0.1f, 10.0f, 0.1f, 0.4f },       2.0f);
+    addFloat({ "preDelay", 1 },    "Pre-Delay", "ms", { 0.0f, 500.0f, 1.0f, 0.5f },      35.0f);
+    addFloat({ "size", 1 },        "Size",      "%",  { 0.0f, 100.0f, 0.1f },            50.0f);
+    addFloat({ "mix", 1 },         "Mix",       "%",  { 0.0f, 100.0f, 0.1f },            50.0f);
+    addFloat({ "stereoWidth", 1 }, "Width",     "%",  { 0.0f, 200.0f, 1.0f },           100.0f);
+    addFloat({ "highCut", 1 },     "High Cut",  "Hz", { 200.0f, 20000.0f, 1.0f, 0.3f }, 12000.0f);
+    addFloat({ "lowCut", 1 },      "Low Cut",   "Hz", { 20.0f, 2000.0f, 1.0f, 0.3f },    20.0f);
+    addFloat({ "ducking", 1 },     "Ducking",   "%",  { 0.0f, 100.0f, 0.1f },             0.0f);
+
+    layout.add(std::make_unique<juce::AudioParameterChoice>(
+        juce::ParameterID{ "character", 1 }, "Character",
+        juce::StringArray{ "Plate", "Vintage", "Modern" }, 2));
+
+    // A newer version hint keeps new Audio Unit parameters after the originals.
+    addFloat({ "diffusion", 2 }, "Diffusion", "%",  { 0.0f, 100.0f, 0.1f },        75.0f);
+    addFloat({ "modRate", 2 },   "Mod Rate",  "Hz", { 0.05f, 2.0f, 0.01f, 0.5f },   0.35f);
+    addFloat({ "modDepth", 2 },  "Mod Depth", "%",  { 0.0f, 100.0f, 0.1f },        25.0f);
+    addFloat({ "damping", 2 },   "Damping",   "%",  { 0.0f, 100.0f, 0.1f },        45.0f);
+
+    layout.add(std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID{ "bypass", 2 }, "Bypass", false));
+
+    return layout;
 }
 
-void SirenXAudioProcessor::setCharacter(ReverbCharacter character)
+void SirenXAudioProcessor::applyParameters()
 {
-    currentCharacter = character;
-    if (auto* param = apvts.getParameter("character"))
-        param->setValueNotifyingHost(static_cast<float>(static_cast<int>(character)) / 2.0f);
+    reverbEngine.setDecayTime(decayTime.load());
+    reverbEngine.setPreDelay(preDelay.load());
+    reverbEngine.setSize(size.load() * 0.01f);
+    reverbEngine.setMix(mix.load() * 0.01f);
+    reverbEngine.setStereoWidth(stereoWidth.load() * 0.01f);
+    reverbEngine.setHighCut(highCut.load());
+    reverbEngine.setLowCut(lowCut.load());
+    reverbEngine.setDucking(ducking.load() * 0.01f);
+    reverbEngine.setCharacter(static_cast<int>(character.load()));
+    reverbEngine.setDiffusion(diffusion.load() * 0.01f);
+    reverbEngine.setModRate(modRate.load());
+    reverbEngine.setModDepth(modDepth.load() * 0.01f);
+    reverbEngine.setDamping(damping.load() * 0.01f);
+    reverbEngine.setBypassed(bypass->getValue() >= 0.5f);
 }
 
-//==============================================================================
-const juce::String SirenXAudioProcessor::getName() const
+void SirenXAudioProcessor::setCharacter(ReverbCharacter newCharacter)
 {
-    return JucePlugin_Name;
+    auto* param = apvts.getParameter("character");
+    param->beginChangeGesture();
+    param->setValueNotifyingHost(param->convertTo0to1(static_cast<float>(newCharacter)));
+    param->endChangeGesture();
 }
 
+const juce::String SirenXAudioProcessor::getName() const { return JucePlugin_Name; }
 bool SirenXAudioProcessor::acceptsMidi() const { return false; }
 bool SirenXAudioProcessor::producesMidi() const { return false; }
 bool SirenXAudioProcessor::isMidiEffect() const { return false; }
-double SirenXAudioProcessor::getTailLengthSeconds() const { return 10.0; }
+
+// Hosts can cache this. Allow the longest RT60 to reach -90 dB, plus
+// pre-delay and the onset of the diffuse tail.
+double SirenXAudioProcessor::getTailLengthSeconds() const { return 16.0; }
 
 int SirenXAudioProcessor::getNumPrograms() { return 1; }
 int SirenXAudioProcessor::getCurrentProgram() { return 0; }
@@ -163,96 +94,97 @@ void SirenXAudioProcessor::setCurrentProgram(int) {}
 const juce::String SirenXAudioProcessor::getProgramName(int) { return {}; }
 void SirenXAudioProcessor::changeProgramName(int, const juce::String&) {}
 
-//==============================================================================
 void SirenXAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
 {
     reverbEngine.prepare(sampleRate, samplesPerBlock);
-    
-    // Initialize all parameters
-    reverbEngine.setDecayTime(*apvts.getRawParameterValue("decayTime"));
-    reverbEngine.setPreDelay(*apvts.getRawParameterValue("preDelay"));
-    reverbEngine.setSize(*apvts.getRawParameterValue("size") / 100.0f);
-    reverbEngine.setMix(*apvts.getRawParameterValue("mix") / 100.0f);
-    reverbEngine.setStereoWidth(*apvts.getRawParameterValue("stereoWidth") / 100.0f);
-    reverbEngine.setHighCut(*apvts.getRawParameterValue("highCut"));
-    reverbEngine.setLowCut(*apvts.getRawParameterValue("lowCut"));
-    reverbEngine.setDucking(*apvts.getRawParameterValue("ducking") / 100.0f);
-    
-    // Initialize character
-    int charIndex = static_cast<int>(*apvts.getRawParameterValue("character"));
-    currentCharacter = static_cast<ReverbCharacter>(charIndex);
-    reverbEngine.setCharacter(charIndex);
-    
-    tempInputBuffer.setSize(2, samplesPerBlock);
+    meterDbPerSample = -24.0f / static_cast<float>(sampleRate);
+    applyParameters();
+    reset();
 }
 
 void SirenXAudioProcessor::releaseResources()
 {
+    reset();
+}
+
+void SirenXAudioProcessor::reset()
+{
     reverbEngine.reset();
+    inputLevel.store(0.0f);
+    outputLevel.store(0.0f);
+    lastDuckingGain.store(1.0f);
+    audioFifo.clear();
 }
 
 bool SirenXAudioProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const
 {
-    if (layouts.getMainOutputChannelSet() != juce::AudioChannelSet::stereo())
-        return false;
-    
-    if (layouts.getMainOutputChannelSet() != layouts.getMainInputChannelSet())
-        return false;
-    
-    return true;
+    return layouts.getMainOutputChannelSet() == juce::AudioChannelSet::stereo()
+        && layouts.getMainInputChannelSet() == layouts.getMainOutputChannelSet();
 }
 
-void SirenXAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
-                                        juce::MidiBuffer& /*midiMessages*/)
+void SirenXAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
 {
     juce::ScopedNoDenormals noDenormals;
-    
-    auto totalNumInputChannels = getTotalNumInputChannels();
-    auto totalNumOutputChannels = getTotalNumOutputChannels();
-    
-    // Clear unused output channels
-    for (auto i = totalNumInputChannels; i < totalNumOutputChannels; ++i)
-        buffer.clear(i, 0, buffer.getNumSamples());
-    
-    // Store input for visualization
-    if (buffer.getNumChannels() >= 2)
+    const int count = buffer.getNumSamples();
+    if (count == 0 || buffer.getNumChannels() < 2)
+        return;
+
+    applyParameters();
+    const float release = juce::Decibels::decibelsToGain(meterDbPerSample * static_cast<float>(count));
+    float peakIn = inputLevel.load() * release;
+
+    // Tap the actual reverb return before the dry/wet mix. A sample observer
+    // needs no scratch allocation, including for unexpectedly large host blocks.
+    reverbEngine.processBlock(buffer, [this, &peakIn](float dryL, float dryR, float wetL, float wetR) noexcept
     {
-        if (tempInputBuffer.getNumSamples() < buffer.getNumSamples())
-            tempInputBuffer.setSize(2, buffer.getNumSamples(), false, false, true);
-        
-        for (int ch = 0; ch < juce::jmin(2, buffer.getNumChannels()); ++ch)
-            tempInputBuffer.copyFrom(ch, 0, buffer, ch, 0, buffer.getNumSamples());
-    }
+        peakIn = juce::jmax(peakIn, std::abs(dryL), std::abs(dryR));
+        audioFifo.push(0.5f * (dryL + dryR), 0.5f * (wetL + wetR));
+    });
 
-    // Process reverb (all DSP happens inside)
-    reverbEngine.processBlock(buffer);
-    
-    // Push to visualizer FIFO
-    if (buffer.getNumChannels() >= 2)
-    {
-        auto* lIn = tempInputBuffer.getReadPointer(0);
-        auto* rIn = tempInputBuffer.getReadPointer(1);
-        auto* lOut = buffer.getReadPointer(0);
-        auto* rOut = buffer.getReadPointer(1);
-
-        // Downsample for visualizer (every 4th sample) to reduce CPU
-        for (int i = 0; i < buffer.getNumSamples(); i += 4)
-        {
-            float monoIn = (lIn[i] + rIn[i]) * 0.5f;
-            float monoOut = (lOut[i] + rOut[i]) * 0.5f;
-            audioFifo.push(monoIn, monoOut);
-        }
-    }
-    
-    // Update level meters (use RMS for smoother display)
-    inputLevel.store(tempInputBuffer.getRMSLevel(0, 0, buffer.getNumSamples()));
-    outputLevel.store(buffer.getRMSLevel(0, 0, buffer.getNumSamples()));
-
-    // Update ducking gain for visualizer
+    inputLevel.store(peakIn);
+    outputLevel.store(juce::jmax(buffer.getMagnitude(0, count), outputLevel.load() * release));
     lastDuckingGain.store(reverbEngine.getDuckingGain());
 }
 
-//==============================================================================
+void SirenXAudioProcessor::AudioFifo::push(float input, float wet) noexcept
+{
+    const auto index = written.load(std::memory_order_relaxed);
+    auto& frame = frames[index % capacity];
+    frame.input.store(input, std::memory_order_relaxed);
+    frame.wet.store(wet, std::memory_order_relaxed);
+    written.store(index + 1, std::memory_order_release);
+}
+
+bool SirenXAudioProcessor::AudioFifo::pull(std::vector<float>& inputBlock,
+                                          std::vector<float>& wetBlock, int numSamples) const
+{
+    const auto count = static_cast<unsigned>(numSamples);
+    if (count > fftSize || count > inputBlock.size() || count > wetBlock.size())
+        return false;
+
+    // Unsigned wrap is intentional, including for zero-padded startup windows.
+    const auto end = written.load(std::memory_order_acquire);
+    for (unsigned i = 0; i < count; ++i)
+    {
+        const auto& frame = frames[(end - count + i) % capacity];
+        inputBlock[i] = frame.input.load(std::memory_order_relaxed);
+        wetBlock[i] = frame.wet.load(std::memory_order_relaxed);
+    }
+
+    // A slow reader may have been overtaken during an offline render.
+    return written.load(std::memory_order_acquire) - end < capacity - count;
+}
+
+void SirenXAudioProcessor::AudioFifo::clear() noexcept
+{
+    for (auto& frame : frames)
+    {
+        frame.input.store(0.0f, std::memory_order_relaxed);
+        frame.wet.store(0.0f, std::memory_order_relaxed);
+    }
+    written.store(0, std::memory_order_release);
+}
+
 bool SirenXAudioProcessor::hasEditor() const { return true; }
 
 juce::AudioProcessorEditor* SirenXAudioProcessor::createEditor()
@@ -260,10 +192,10 @@ juce::AudioProcessorEditor* SirenXAudioProcessor::createEditor()
     return new SirenXAudioProcessorEditor(*this);
 }
 
-//==============================================================================
 void SirenXAudioProcessor::getStateInformation(juce::MemoryBlock& destData)
 {
     auto state = apvts.copyState();
+    state.setProperty("selectedPreset", selectedPreset.load(), nullptr);
     std::unique_ptr<juce::XmlElement> xml(state.createXml());
     copyXmlToBinary(*xml, destData);
 }
@@ -271,12 +203,15 @@ void SirenXAudioProcessor::getStateInformation(juce::MemoryBlock& destData)
 void SirenXAudioProcessor::setStateInformation(const void* data, int sizeInBytes)
 {
     std::unique_ptr<juce::XmlElement> xmlState(getXmlFromBinary(data, sizeInBytes));
-    if (xmlState.get() != nullptr)
-        if (xmlState->hasTagName(apvts.state.getType()))
-            apvts.replaceState(juce::ValueTree::fromXml(*xmlState));
+    if (xmlState != nullptr && xmlState->hasTagName(apvts.state.getType()))
+    {
+        // Restore the name independently of the user's edits to the preset.
+        constexpr int lastPreset = static_cast<int>(std::size(Factory::bank)) - 1;
+        selectedPreset.store(juce::jlimit(0, lastPreset, xmlState->getIntAttribute("selectedPreset", 0)));
+        apvts.replaceState(juce::ValueTree::fromXml(*xmlState));
+    }
 }
 
-//==============================================================================
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
 {
     return new SirenXAudioProcessor();

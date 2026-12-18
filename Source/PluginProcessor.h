@@ -1,132 +1,114 @@
 /*
-  ==============================================================================
-    
-    SirenX - Algorithmic Reverb Plugin
-    Solar Productions
-    
-    PluginProcessor.h - Audio processing and parameter management
-    
-  ==============================================================================
+  SirenX - Algorithmic Reverb Plugin
+  Solar Productions
 */
 
 #pragma once
 
 #include <JuceHeader.h>
 #include "ReverbEngine.h"
-#include <atomic>
 #include <array>
+#include <atomic>
 
-//==============================================================================
-class SirenXAudioProcessor : public juce::AudioProcessor,
-                             public juce::AudioProcessorValueTreeState::Listener
+class SirenXAudioProcessor : public juce::AudioProcessor
 {
 public:
-    //==============================================================================
     SirenXAudioProcessor();
-    ~SirenXAudioProcessor() override;
 
-    //==============================================================================
     void prepareToPlay(double sampleRate, int samplesPerBlock) override;
     void releaseResources() override;
-
+    void reset() override;
     bool isBusesLayoutSupported(const BusesLayout& layouts) const override;
-
+    using juce::AudioProcessor::processBlock;
     void processBlock(juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+    juce::AudioProcessorParameter* getBypassParameter() const override { return bypass; }
 
-    //==============================================================================
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override;
 
-    //==============================================================================
     const juce::String getName() const override;
-
     bool acceptsMidi() const override;
     bool producesMidi() const override;
     bool isMidiEffect() const override;
     double getTailLengthSeconds() const override;
 
-    //==============================================================================
     int getNumPrograms() override;
     int getCurrentProgram() override;
     void setCurrentProgram(int index) override;
     const juce::String getProgramName(int index) override;
     void changeProgramName(int index, const juce::String& newName) override;
 
-    //==============================================================================
     void getStateInformation(juce::MemoryBlock& destData) override;
     void setStateInformation(const void* data, int sizeInBytes) override;
-    
-    //==============================================================================
-    void parameterChanged(const juce::String& parameterID, float newValue) override;
-    
     juce::AudioProcessorValueTreeState& getAPVTS() { return apvts; }
-    
+
+    enum class ReverbCharacter { Plate = 0, Vintage = 1, Modern = 2 };
+    void setCharacter(ReverbCharacter character);
+    ReverbCharacter getCharacter() const { return static_cast<ReverbCharacter>(static_cast<int>(character.load())); }
+
+    // The host can save or restore the current preset off the message thread.
+    std::atomic<int> selectedPreset { 0 };
+
+    // A/B scratchpad belongs to the message thread and survives editor recreation.
+    bool usingB = false;
+    std::array<float, 13> alternateState {};
+    bool alternateValid = false;
+    int alternatePreset = 0;
+
     float getInputLevel() const { return inputLevel.load(); }
     float getOutputLevel() const { return outputLevel.load(); }
     float getDuckingGain() const { return lastDuckingGain.load(); }
-    
-    // Optimized FIFO for visualization
+
     static constexpr int fftSize = 2048;
 
+    // Latest full-rate window for the spectrum display. The audio thread never
+    // waits for a reader, even when the editor is closed or a host renders offline.
     struct AudioFifo
     {
-        void push(float input, float wet)
+        void push(float input, float wet) noexcept;
+        bool pull(std::vector<float>& inputBlock, std::vector<float>& wetBlock, int numSamples) const;
+        void clear() noexcept;
+
+    private:
+        struct Frame
         {
-            int idx = writeIndex.load();
-            inputBuffer[idx] = input;
-            wetBuffer[idx] = wet;
-            writeIndex = (idx + 1) % bufferSize;
-        }
-
-        bool pull(std::vector<float>& inputBlock, std::vector<float>& wetBlock, int numSamples)
-        {
-            if (numSamples > bufferSize) numSamples = bufferSize;
-            if (static_cast<size_t>(numSamples) > inputBlock.size()) return false;
-            if (static_cast<size_t>(numSamples) > wetBlock.size()) return false;
-            
-            int currentWrite = writeIndex.load();
-            int startRead = (currentWrite - numSamples + bufferSize) % bufferSize;
-
-            for (int i = 0; i < numSamples; ++i)
-            {
-                int idx = (startRead + i) % bufferSize;
-                inputBlock[static_cast<size_t>(i)] = inputBuffer[idx].load();
-                wetBlock[static_cast<size_t>(i)] = wetBuffer[idx].load();
-            }
-            return true;
-        }
-
-        static constexpr int bufferSize = 4096; // Increased for 2048 FFT
-        std::array<std::atomic<float>, bufferSize> inputBuffer {};
-        std::array<std::atomic<float>, bufferSize> wetBuffer {};
-        std::atomic<int> writeIndex { 0 };
+            std::atomic<float> input { 0.0f }, wet { 0.0f };
+        };
+        static constexpr unsigned capacity = 2 * fftSize;
+        std::array<Frame, capacity> frames;
+        std::atomic<unsigned> written { 0 };
     };
-
-    // Reverb character types (Pro-R2 style)
-    enum class ReverbCharacter { Plate = 0, Vintage = 1, Modern = 2 };
-    
-    void setCharacter(ReverbCharacter character);
-    ReverbCharacter getCharacter() const { return currentCharacter; }
 
     AudioFifo audioFifo;
 
-    double getBPM() const { return currentBPM; }
-
 private:
-    //==============================================================================
     juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
-    
+    void applyParameters();
+
     ReverbEngine reverbEngine;
     juce::AudioProcessorValueTreeState apvts;
-    
-    juce::AudioBuffer<float> tempInputBuffer;
+
+    // Resolve IDs once. Only the audio thread touches the running engine.
+    using Parameter = const std::atomic<float>&;
+    Parameter decayTime   = *apvts.getRawParameterValue("decayTime");
+    Parameter preDelay    = *apvts.getRawParameterValue("preDelay");
+    Parameter size        = *apvts.getRawParameterValue("size");
+    Parameter mix         = *apvts.getRawParameterValue("mix");
+    Parameter stereoWidth = *apvts.getRawParameterValue("stereoWidth");
+    Parameter highCut     = *apvts.getRawParameterValue("highCut");
+    Parameter lowCut      = *apvts.getRawParameterValue("lowCut");
+    Parameter ducking     = *apvts.getRawParameterValue("ducking");
+    Parameter character   = *apvts.getRawParameterValue("character");
+    Parameter diffusion   = *apvts.getRawParameterValue("diffusion");
+    Parameter modRate     = *apvts.getRawParameterValue("modRate");
+    Parameter modDepth    = *apvts.getRawParameterValue("modDepth");
+    Parameter damping     = *apvts.getRawParameterValue("damping");
+    juce::AudioProcessorParameter* const bypass = apvts.getParameter("bypass");
 
     std::atomic<float> inputLevel { 0.0f };
     std::atomic<float> outputLevel { 0.0f };
     std::atomic<float> lastDuckingGain { 1.0f };
-    
-    double currentBPM = 120.0;
-    ReverbCharacter currentCharacter = ReverbCharacter::Modern;
-    
+    float meterDbPerSample = 0.0f;
+
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(SirenXAudioProcessor)
 };

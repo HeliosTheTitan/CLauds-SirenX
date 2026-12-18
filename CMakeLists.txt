@@ -33,6 +33,7 @@ juce_add_plugin(SirenX
     PLUGIN_MANUFACTURER_CODE Solr
     PLUGIN_CODE Sirn
     BUNDLE_ID "com.SolarProductions.SirenX"
+    VST3_CATEGORIES Fx Reverb
     FORMATS VST3 AU Standalone
     PRODUCT_NAME "SirenX"
 )
@@ -46,6 +47,9 @@ target_sources(SirenX
         Source/PluginEditor.h
         Source/CustomLookAndFeel.h
         Source/CustomLookAndFeel.cpp
+        Source/Artwork.h
+        Source/Presets.h
+        Source/ResponseDisplay.h
         Source/ReverbEngine.h
 )
 
@@ -82,4 +86,17 @@ if(MSVC)
     target_compile_options(SirenX PRIVATE /W4)
 else()
     target_compile_options(SirenX PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
+option(SIRENX_BUILD_TESTS "Build headless SirenX audio regression tests" OFF)
+if(SIRENX_BUILD_TESTS)
+    enable_testing()
+    add_executable(SirenXTests Tests/ProcessorTests.cpp)
+    # Use the plugin's actual shared code and matching JUCE module configuration.
+    target_link_libraries(SirenXTests PRIVATE SirenX)
+    target_include_directories(SirenXTests PRIVATE Source $<TARGET_PROPERTY:SirenX,INCLUDE_DIRECTORIES>)
+    target_compile_definitions(SirenXTests PRIVATE $<TARGET_PROPERTY:SirenX,COMPILE_DEFINITIONS>)
+    foreach(test IN ITEMS routing impulse controls dynamics automation state)
+        add_test(NAME SirenX.${test} COMMAND SirenXTests ${test})
+    endforeach()
 endif()
