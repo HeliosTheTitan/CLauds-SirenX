@@ -11,11 +11,13 @@ Choose a sound from **Signature** in the preset menu. Try **Silver Thread** for 
 - On an insert, adjust **Mix** to taste. On an auxiliary return, set it to 100% after loading a preset.
 - Click a numeric value to type it, or double-click the knob or slider to restore its default.
 - In **Decay**, drag the gold onset to set pre-delay. Drag the blue handle to set the main decay time from 0.1 to 15 seconds. The line shows the target 60 dB decay and the contours illustrate diffusion and damping. The time axis scales continuously with Decay. Pre-Delay shifts the entire envelope without changing the time scale.
-- In **Scope**, compare the mono sums of the input and the isolated wet return before mixing. Drag the yellow handles to adjust Low Cut and High Cut. The yellow curve shows their combined response, and the shaded area shows how much the shelves attenuate the wet return. The dry signal stays unfiltered. The IN and OUT meters track the greater peak of the two channels. The ducking meter shows gain reduction on the wet path.
+- In **Scope**, compare the input (gray) with the isolated wet return before mixing (blue). Drag the yellow handles to change Low Cut and High Cut. The yellow curve shows the combined filter gain in dB. Shaded regions and yellow frequency labels mark the bands beyond the cutoffs.
 - Switch between **A** and **B** to compare settings. The first switch copies the current settings. The arrow overwrites the other slot. The power button bypasses both slots. The active sound and preset name save with the session. The comparison slot lasts for the plugin instance.
 - An asterisk marks edits to the selected preset. Resizing the window scales the entire panel.
 
-![Scope with input and wet spectra and the yellow shelving EQ curve](Docs/SirenX-scope.png)
+![Scope with input and wet spectra and the yellow 18 dB/oct filter response](Docs/SirenX-scope.png)
+
+**Reading the scope** — The gray and blue traces span −90 to 0 dBFS in 18 dB steps. Each frequency band shows the stronger of the two stereo channels, so opposite-polarity signals stay visible. A steady −18 dBFS sine peaks at the first grid line below zero. The IN and OUT meters measure the peak of the entire signal across both channels. A chord can read higher on the input meter than any one of its notes on the scope. OUT includes the dry/wet mix. The ducking meter shows gain reduction on the wet return.
 
 **Session compatibility** — The revised engine keeps parameter IDs, ranges and preset order from the 15-second version. Sessions recall their settings, but reflection timing, brightness and stereo movement will sound different. For an exact recall of an older mix, keep its original plugin build or print the wet stems first. When upgrading from the earlier 10-second version, check normalized Decay automation. A 100% point now gives 15 seconds.
 
@@ -35,7 +37,7 @@ Pre-delay feeds two banks of early reflections per ear. One carries discrete arr
 
 Each line has its own decay gain based on its travel time. A normalized Hadamard transform scatters the feedback, and slowly varying rotations redistribute the energy between pairs of lines. Eight output taps move at two rates per tap. Eight remain fixed for pitch stability. Fractional-delay interpolation happens only on the moving outputs, so its treble loss cannot accumulate over repeated trips through the network. Setting **Mod Depth** to zero stops both kinds of motion.
 
-**Low Cut** and **High Cut** apply gentle bass and treble shelves after the network. Each shelf reaches −9 dB at the selected frequency and levels out at −18 dB. When the two frequencies meet or cross, the combined response stays flat at −18 dB. Saved cutoff frequencies and automation still recall, but older projects may sound different because the filters now retain some of the extreme bass and treble.
+**Low Cut** and **High Cut** apply third-order Butterworth filters to the wet return after the network. The dry path stays unfiltered. Each filter is down 3 dB at its cutoff and rolls off at a nominal 18 dB per octave. The treble slope steepens near half the sample rate. If the cutoffs overlap, both filters still apply. All sessions now use these cuts. Saved frequencies and automation carry over from the shelving version, so existing mixes can lose more bass and treble in the reverb.
 
 **Early / Late** isolates reflections at 0% and the diffuse tail at 100%. At 50% both retain the model's original levels. **Bass Decay** sets the low-frequency decay to 50–150% of the main time, with a transition set by **Bass Crossover** between 80 and 800 Hz. At maximum extension the nominal bass decay is 22.5 seconds. The plugin reports a conservative 35-second tail to hosts to allow space for the sound to fade.
 

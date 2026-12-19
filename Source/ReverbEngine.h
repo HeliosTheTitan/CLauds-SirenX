@@ -8,7 +8,7 @@
 #pragma once
 
 #include <JuceHeader.h>
-#include "WetShelves.h"
+#include "WetCuts.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -57,8 +57,8 @@ public:
         }
         lfoCountdown = 0;
         reflectionTone = {};
-        lowShelf = {};
-        highShelf = {};
+        highPass = {};
+        lowPass = {};
         envelope = 0.0f;
         duckGain = 1.0f;
         lastWet = {};
@@ -128,8 +128,8 @@ public:
                 paths.set (room.to);
             }
             auto wet = reverberate (dry);
-            lowShelf.process (wet, lowPole.getNextValue(), true);
-            highShelf.process (wet, highPole.getNextValue(), false);
+            highPass.process (wet, lowPole.getNextValue(), true);
+            lowPass.process (wet, highPole.getNextValue(), false);
 
             // Stereo-linked detector also responds to hard-panned and side-only signals.
             const auto level = std::max (std::abs (dry[0]), std::abs (dry[1]));
@@ -388,9 +388,9 @@ private:
         target (blend, bypassed ? 0.0f : mix, 0.012);
         target (spread, width);
         target (amount, ducking);
-        const WetShelves::Tuning shelves (lowCut, highCut, rate);
-        target (lowPole, shelves.lowPole);
-        target (highPole, shelves.highPole);
+        const WetCuts::Tuning cuts (lowCut, highCut, rate);
+        target (lowPole, cuts.lowPole);
+        target (highPole, cuts.highPole);
         target (speed, modRate / rate);
         target (depth, modDepth * voice.excursionMs * rate * 0.001f, 0.100);
         target (spin, 0.76f * modDepth, 0.100);
@@ -612,7 +612,7 @@ private:
     std::array<Line, lines> tank;
     Transition room, preTime;
     Paths priorPaths, paths;
-    WetShelves::Filter lowShelf, highShelf;
+    WetCuts::Filter highPass, lowPass;
     Ramp lowPole, highPole, spread, blend, amount, speed, depth, crossover, earlyGain, direct, diffuse;
 
     Gains gains, oldGains, nextGains;

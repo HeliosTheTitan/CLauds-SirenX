@@ -4,7 +4,7 @@
 #include "DisplayModel.h"
 #include "CustomLookAndFeel.h"
 #include "PluginProcessor.h"
-#include "WetShelves.h"
+#include "WetCuts.h"
 
 // The decay view is a schematic of the requested envelope, not an impulse
 // measurement. Scope is a live, Hann-windowed spectrum of the two audio taps.
@@ -14,7 +14,7 @@ public:
     explicit ResponseDisplay (SirenXAudioProcessor& p) : processor (p)
     {
         setOpaque (true);
-        setTooltip ("Drag the gold pre-delay or blue decay handle. In Scope, drag the gold filter handles to shape the wet return.");
+        setTooltip ("Scope shows peak dBFS per frequency. Drag the yellow handles for 18 dB/oct wet cuts. In Decay, drag the pre-delay or decay handle.");
         refresh();
     }
 
@@ -50,11 +50,12 @@ public:
         const auto scale = juce::jlimit (1.0f, 3.0f, g.getInternalContext().getPhysicalPixelScaleFactor());
         const int w = juce::roundToInt (float (getWidth()) * scale), h = juce::roundToInt (float (getHeight()) * scale);
         if (w <= 0 || h <= 0) return;
-        if (grid.getWidth() != w || grid.getHeight() != h || gridScope != scope)
+        if (grid.getWidth() != w || grid.getHeight() != h || gridScope != scope || gridDirty)
         {
             if (grid.getWidth() != w || grid.getHeight() != h)
                 grid = juce::Image (juce::Image::RGB, w, h, false);
             gridScope = scope;
+            gridDirty = false;
             juce::Graphics background (grid);
             background.addTransform (juce::AffineTransform::scale (scale));
             drawGrid (background);
@@ -92,9 +93,10 @@ private:
         };
         if (scope)
         {
-            legend (294, grey, "INPUT");
-            legend (389, blue, "WET");
-            legend (468, shelfColour, "CUTS  -18 dB");
+            legend (258, grey, "INPUT");
+            legend (354, blue, "WET");
+            legend (442, yellow, "CUTS");
+            text (g, "18 dB/oct", { 510, 0, 89, 44 }, 13, yellow, false, juce::Justification::centredLeft);
         }
         else
         {
@@ -102,24 +104,31 @@ private:
             legend (497, blue, "RT60");
         }
 
-        for (int i = 0; i <= 6; ++i)
+        const int intervals = scope ? 5 : 6;
+        for (int i = 0; i <= intervals; ++i)
         {
-            auto y = int (top) + i * 29;
+            const int y = juce::roundToInt (top + (bottom - top) * float (i) / float (intervals));
             g.setColour (edge.withAlpha (0.72f));
             g.fillRect (int (left), y, int (width), 1);
-            text (g, juce::String (-i * (scope ? 15 : 12)), { 0, y - 10, 39, 20 },
+            text (g, juce::String (-i * (scope ? 18 : 12)), { 0, y - 10, 39, 20 },
                   13, grey, false, juce::Justification::centredRight);
         }
         if (scope)
         {
             for (int f : { 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000 })
-                gridLine (g, xFor (DisplayModel::frequencyPosition (float (f))),
-                          f < 1000 ? juce::String (f) : juce::String (f / 1000) + "k");
+            {
+                const auto x = xFor (DisplayModel::frequencyPosition (float (f)));
+                gridLine (g, x);
+                const bool cut = float (f) <= cuts[0] || float (f) >= cuts[1];
+                axisLabel (g, x, f < 1000 ? juce::String (f) : juce::String (f / 1000) + "k",
+                           cut ? yellow : grey);
+            }
+            drawCutRegions (g);
         }
         else
         {
             for (int i = 0; i <= 6; ++i)
-                gridLine (g, xFor (float (i) / 6), {});
+                gridLine (g, xFor (float (i) / 6));
         }
     }
 
@@ -180,33 +189,36 @@ public:
 
 private:
     static constexpr float left = 49, top = 65, width = 528, bottom = top + 174;
-    static constexpr int n = SirenXAudioProcessor::fftSize;
     using Bands = DisplayModel::SpectrumBands;
-    static_assert (2 * Bands::numBins == n && n == (1 << 11));
+    static_assert ((1 << Bands::maxOrder) <= SirenXAudioProcessor::maxFftSize);
     struct Trace
     {
-        Trace() { levels.fill (-90); }
-        std::vector<float> samples = std::vector<float> (2 * n);
-        Bands::Levels levels;
+        void prepare (int n)
+        {
+            samples.setSize (2, n);
+            levels.fill (Bands::floorDb);
+            stroke.clear();
+            fill.clear();
+        }
+        juce::AudioBuffer<float> samples;
+        Bands::Levels levels {};
         juce::Path stroke, fill;
     };
 
     SirenXAudioProcessor& processor;
-    juce::dsp::FFT fft { 11 };
-    juce::dsp::WindowingFunction<float> window { n, juce::dsp::WindowingFunction<float>::hann };
     Bands bands;
     Trace input, wet;
     unsigned lastFrame = 0;
     float rate = 0;
     int staleFrames = 0;
     std::array<float, 2> cuts {};
-    const juce::Colour shelfColour { 0xffffd04d };
+    const juce::Colour yellow { 0xffffe13a };
     std::array<float, 2> cutY {};
-    juce::Path shelfCurve, shelfFill;
+    juce::Path cutCurve;
     DisplayModel::DecayAxis axis { 0, 2 };
     std::array<float, 3> shape {};
     juce::Image contours, compactContours, grid;
-    bool gridScope = false;
+    bool gridScope = false, gridDirty = false;
     juce::RangedAudioParameter* dragging = nullptr;
     bool scope = false, preDelayDrag = false;
     float dragOffset = 0;
@@ -237,16 +249,15 @@ private:
         }
     }
 
-    static void gridLine (juce::Graphics& g, float x, const juce::String& label)
+    static void gridLine (juce::Graphics& g, float x)
     {
         g.setColour (Skin::edge.withAlpha (0.7f));
         g.fillRect (juce::roundToInt (x), int (top), 1, int (bottom - top));
-        if (label.isNotEmpty()) axisLabel (g, x, label);
     }
 
-    static void axisLabel (juce::Graphics& g, float x, const juce::String& label)
+    static void axisLabel (juce::Graphics& g, float x, const juce::String& label, juce::Colour colour = Skin::grey)
     {
-        Skin::text (g, label, { juce::roundToInt (x) - 26, int (bottom) + 5, 52, 22 }, 13, Skin::grey);
+        Skin::text (g, label, { juce::roundToInt (x) - 26, int (bottom) + 5, 52, 22 }, 13, colour);
     }
 
     // Keep the fine contours independent of the envelope geometry. Moving
@@ -340,45 +351,85 @@ private:
               15, ice, true);
     }
 
-    // Only rebuild the response on EQ edits or a sample-rate change.
-    // The handles follow the combined gain, including overlapping shelves.
-    void updateShelves()
+    static float scopeY (float db)
     {
-        const WetShelves::Tuning tuning (cuts[0], cuts[1], rate);
-        const auto yFor = [&] (float hz) { return top - tuning.responseDb (hz) * (bottom - top) / 90; };
+        return top + (bottom - top) * juce::jlimit (0.0f, 1.0f, db / Bands::floorDb);
+    }
+
+    // Cache the shaded regions, guides and highlighted labels with the grid.
+    void drawCutRegions (juce::Graphics& g) const
+    {
+        const auto lo = cutX (0), hi = cutX (1);
+        const auto tint = yellow.withAlpha (0.20f);
+        if (lo >= hi)
+        {
+            g.setColour (tint);
+            g.fillRect (left, top, width, bottom - top);
+        }
+        else
+        {
+            const auto fade = std::min (40.0f, (hi - lo) * 0.5f);
+            const auto shade = [&] (float outer, float edgeX, float inner)
+            {
+                juce::ColourGradient gradient (tint, outer, top, yellow.withAlpha (0.0f), inner, top, false);
+                const auto stop = (edgeX - outer) / (inner - outer);
+                if (stop > 0) gradient.addColour (stop, yellow.withAlpha (0.11f));
+                g.setGradientFill (gradient);
+                g.fillRect (std::min (outer, inner), top, std::abs (outer - inner), bottom - top);
+            };
+            shade (left, lo, lo + fade);
+            shade (left + width, hi, hi - fade);
+        }
+        g.setColour (yellow);
+        g.drawHorizontalLine (int (bottom), left, lo);
+        g.drawHorizontalLine (int (bottom), hi, left + width);
+        const float dash[] { 3.0f, 3.0f };
+        g.setColour (yellow.withAlpha (0.55f));
+        for (size_t i = 0; i < cuts.size(); ++i)
+            g.drawDashedLine ({ cutX (i), cutY[i], cutX (i), bottom }, dash, 2);
+    }
+
+    void updateCuts()
+    {
+        const WetCuts::Tuning tuning (cuts[0], cuts[1], rate);
+        const auto yFor = [&] (float hz) { return scopeY (tuning.responseDb (hz)); };
         cutY = { yFor (cuts[0]), yFor (cuts[1]) };
-        shelfCurve.clear();
-        shelfCurve.startNewSubPath (left, yFor (20));
+        cutCurve.clear();
+        cutCurve.startNewSubPath (left, yFor (20));
         for (int i = 1; i <= int (width); ++i)
         {
             const auto x = float (i) / width;
-            shelfCurve.lineTo (xFor (x), yFor (DisplayModel::frequencyAt (x)));
+            cutCurve.lineTo (xFor (x), yFor (DisplayModel::frequencyAt (x)));
         }
-        shelfFill.clear();
-        shelfFill.addPath (shelfCurve);
-        shelfFill.lineTo (left + width, top);
-        shelfFill.lineTo (left, top);
-        shelfFill.closeSubPath();
+        gridDirty = true;
     }
 
     void refreshScope()
     {
         const auto sampleRate = float (processor.getScopeSampleRate());
-        const std::array<float, 2> nextCuts { read ("lowCut"), read ("highCut") };
+        const std::array<float, 2> nextCuts { WetCuts::effectiveHz (read ("lowCut"), sampleRate),
+                                              WetCuts::effectiveHz (read ("highCut"), sampleRate) };
         bool changed = nextCuts != cuts;
         cuts = nextCuts;
         if (! juce::approximatelyEqual (rate, sampleRate))
         {
             rate = sampleRate;
             bands.prepare (rate);
+            input.prepare (bands.size());
+            wet.prepare (bands.size());
+            lastFrame = 0;
             changed = true;
         }
-        if (changed) updateShelves();
+        if (changed)
+        {
+            updateCuts();
+            repaint (0, 44, getWidth(), getHeight() - 44);
+        }
 
         auto& fifo = processor.audioFifo;
         const auto frame = fifo.position();
         const bool fresh = frame != lastFrame;
-        if (fresh && fifo.pull (input.samples, wet.samples, n))
+        if (fresh && fifo.pull (input.samples, wet.samples))
         {
             lastFrame = frame;
             staleFrames = 0;
@@ -396,22 +447,9 @@ private:
 
     bool transform (Trace& trace, bool fresh)
     {
-        const bool signal = fresh && std::any_of (trace.samples.begin(), trace.samples.begin() + n,
-                                              [] (float sample) { return std::abs (sample) > 1.0e-5f; });
+        const bool signal = fresh && trace.samples.getMagnitude (0, bands.size()) > 1.0e-5f;
         if (! signal && trace.stroke.isEmpty()) return false;
-
-        Bands::Bins power {};
-        if (signal)
-        {
-            window.multiplyWithWindowingTable (trace.samples.data(), n);
-            fft.performFrequencyOnlyForwardTransform (trace.samples.data(), true);
-            for (size_t i = 0; i < power.size(); ++i)
-            {
-                const float amplitude = trace.samples[i] * (2.0f / n);
-                power[i] = amplitude * amplitude;
-            }
-        }
-        bands.measure (power, trace.levels);
+        bands.measure (signal ? &trace.samples : nullptr, trace.levels);
         trace.stroke.clear();
         trace.fill.clear();
         if (*std::max_element (trace.levels.begin(), trace.levels.end()) < -89.75f)
@@ -419,17 +457,23 @@ private:
             trace.levels.fill (-90);
             return true;
         }
-        // Join adjacent midpoints with quadratic segments. The trace stays
-        // within the local extrema, including at narrow resonances.
-        const auto point = [&] (size_t i)
+        // Pass through measured peaks with a monotone cubic. Flatten the
+        // tangent at extrema so drawing cannot boost or hide a tone.
+        constexpr float dx = width / float (Bands::count - 1);
+        auto y = scopeY (trace.levels.front());
+        float slope = 0;
+        trace.stroke.startNewSubPath (left, y);
+        for (size_t i = 1; i < Bands::count; ++i)
         {
-            return juce::Point<float> (xFor (float (i) / float (Bands::count - 1)),
-                                       top - trace.levels[i] * (bottom - top) / 90);
-        };
-        trace.stroke.startNewSubPath (point (0));
-        for (size_t i = 1; i < Bands::count - 1; ++i)
-            trace.stroke.quadraticTo (point (i), (point (i) + point (i + 1)) * 0.5f);
-        trace.stroke.lineTo (point (Bands::count - 1));
+            const float x = left + dx * float (i);
+            const float nextY = scopeY (trace.levels[i]);
+            const float a = nextY - y;
+            const float b = i + 1 < Bands::count ? scopeY (trace.levels[i + 1]) - nextY : 0.0f;
+            const float nextSlope = a * b > 0 ? 2 * a * b / (a + b) : 0.0f;
+            trace.stroke.cubicTo (x - 2 * dx / 3, y + slope / 3, x - dx / 3, nextY - nextSlope / 3, x, nextY);
+            y = nextY;
+            slope = nextSlope;
+        }
         trace.fill.addPath (trace.stroke);
         trace.fill.lineTo (left + width, bottom);
         trace.fill.lineTo (left, bottom);
@@ -451,12 +495,12 @@ private:
         trace (input, grey);
         trace (wet, blue);
 
-        g.setGradientFill (juce::ColourGradient (shelfColour.withAlpha (0.07f), left, top,
-                                                 shelfColour.withAlpha (0.26f), left, top + (bottom - top) / 5, false));
-        g.fillPath (shelfFill);
-        g.setColour (shelfColour);
-        g.strokePath (shelfCurve, juce::PathStrokeType (1.8f));
+        g.setColour (yellow);
+        g.strokePath (cutCurve, juce::PathStrokeType (1.55f));
         for (size_t i = 0; i < cuts.size(); ++i)
-            handle (g, cutX (i), cutY[i], shelfColour);
+        {
+            handle (g, cutX (i), cutY[i], yellow);
+            g.fillEllipse (cutX (i) - 1, cutY[i] - 1, 2, 2);
+        }
     }
 };

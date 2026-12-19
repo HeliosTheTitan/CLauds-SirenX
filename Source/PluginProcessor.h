@@ -60,26 +60,26 @@ public:
     float getDuckingGain() const { return lastDuckingGain.load(); }
     double getScopeSampleRate() const { return scopeSampleRate.load(); }
 
-    static constexpr int fftSize = 2048;
+    static constexpr int maxFftSize = 16384;
 
     // Latest full-rate window for the spectrum display. The audio thread never
     // waits for a reader, even when the editor is closed or a host renders offline.
     struct AudioFifo
     {
         void beginBlock(unsigned numSamples) noexcept;
-        void push(float input, float wet) noexcept;
+        void push(float inL, float inR, float wetL, float wetR) noexcept;
         void publish() noexcept { written.store(cursor, std::memory_order_release); }
         unsigned position() const noexcept { return written.load(std::memory_order_acquire); }
-        bool pull(std::vector<float>& inputBlock, std::vector<float>& wetBlock, int numSamples) const;
+        bool pull(juce::AudioBuffer<float>& input, juce::AudioBuffer<float>& wet) const;
         void clear() noexcept;
 
     private:
         struct Frame
         {
-            std::atomic<float> input { 0.0f }, wet { 0.0f };
+            std::atomic<float> inL { 0.0f }, inR { 0.0f }, wetL { 0.0f }, wetR { 0.0f };
         };
-        static constexpr unsigned capacity = 2 * fftSize;
-        std::array<Frame, capacity> frames;
+        static constexpr unsigned capacity = 2 * maxFftSize;
+        const std::unique_ptr<Frame[]> frames = std::make_unique<Frame[]>(capacity);
         unsigned cursor = 0; // audio thread only
         std::atomic<unsigned> reserved { 0 };
         std::atomic<unsigned> written { 0 };

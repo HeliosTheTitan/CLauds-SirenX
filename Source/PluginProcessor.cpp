@@ -150,7 +150,7 @@ void SirenXAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::
     reverbEngine.processBlock(buffer, [this, &peakIn](float dryL, float dryR, float wetL, float wetR) noexcept
     {
         peakIn = juce::jmax(peakIn, std::abs(dryL), std::abs(dryR));
-        audioFifo.push(0.5f * (dryL + dryR), 0.5f * (wetL + wetR));
+        audioFifo.push(dryL, dryR, wetL, wetR);
     });
     audioFifo.publish();
 
@@ -167,27 +167,33 @@ void SirenXAudioProcessor::AudioFifo::beginBlock(unsigned numSamples) noexcept
     std::atomic_thread_fence(std::memory_order_release);
 }
 
-void SirenXAudioProcessor::AudioFifo::push(float input, float wet) noexcept
+void SirenXAudioProcessor::AudioFifo::push(float inL, float inR, float wetL, float wetR) noexcept
 {
     auto& frame = frames[cursor++ % capacity];
-    frame.input.store(input, std::memory_order_relaxed);
-    frame.wet.store(wet, std::memory_order_relaxed);
+    frame.inL.store(inL, std::memory_order_relaxed);
+    frame.inR.store(inR, std::memory_order_relaxed);
+    frame.wetL.store(wetL, std::memory_order_relaxed);
+    frame.wetR.store(wetR, std::memory_order_relaxed);
 }
 
-bool SirenXAudioProcessor::AudioFifo::pull(std::vector<float>& inputBlock,
-                                          std::vector<float>& wetBlock, int numSamples) const
+bool SirenXAudioProcessor::AudioFifo::pull(juce::AudioBuffer<float>& input, juce::AudioBuffer<float>& wet) const
 {
-    const auto count = static_cast<unsigned>(numSamples);
-    if (count > fftSize || count > inputBlock.size() || count > wetBlock.size())
+    const auto count = static_cast<unsigned>(input.getNumSamples());
+    if (count > maxFftSize || input.getNumSamples() != wet.getNumSamples()
+        || input.getNumChannels() != 2 || wet.getNumChannels() != 2)
         return false;
 
     // Unsigned wrap is intentional, including for zero-padded startup windows.
     const auto end = position();
+    auto* const* in = input.getArrayOfWritePointers();
+    auto* const* out = wet.getArrayOfWritePointers();
     for (unsigned i = 0; i < count; ++i)
     {
         const auto& frame = frames[(end - count + i) % capacity];
-        inputBlock[i] = frame.input.load(std::memory_order_relaxed);
-        wetBlock[i] = frame.wet.load(std::memory_order_relaxed);
+        in[0][i] = frame.inL.load(std::memory_order_relaxed);
+        in[1][i] = frame.inR.load(std::memory_order_relaxed);
+        out[0][i] = frame.wetL.load(std::memory_order_relaxed);
+        out[1][i] = frame.wetR.load(std::memory_order_relaxed);
     }
 
     // Pair with beginBlock so a reader that saw a newer frame must also see
@@ -200,11 +206,9 @@ void SirenXAudioProcessor::AudioFifo::clear() noexcept
 {
     cursor = 0;
     beginBlock(0);
-    for (auto& frame : frames)
-    {
-        frame.input.store(0.0f, std::memory_order_relaxed);
-        frame.wet.store(0.0f, std::memory_order_relaxed);
-    }
+    for (unsigned i = 0; i < capacity; ++i)
+        push(0, 0, 0, 0);
+    cursor = 0;
     publish();
 }
 

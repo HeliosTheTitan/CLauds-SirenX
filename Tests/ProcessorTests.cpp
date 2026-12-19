@@ -2,7 +2,7 @@
 #include "PluginProcessor.h"
 #include "DisplayModel.h"
 #include "Presets.h"
-#include "WetShelves.h"
+#include "WetCuts.h"
 #include <cmath>
 #include <complex>
 #include <cstring>
@@ -90,9 +90,10 @@ void routing()
                 "Meters missed right channel");
         if (!bypass)
         {
-            std::vector<float> input(2048), wet(2048);
-            require(processor.audioFifo.pull(input, wet, 2048), "Scope data unavailable");
-            require(input.back() > 0.3f && std::abs(wet.back()) < 1.0e-6f,
+            Buffer input(2, 2048), wet(2, 2048);
+            require(processor.audioFifo.pull(input, wet), "Scope data unavailable");
+            require(input.getSample(1, 2047) > 0.74f && input.getMagnitude(0, 0, 2048) < 1.0e-6f
+                    && wet.getMagnitude(0, 2048) < 1.0e-6f,
                     "Scope shows mixed output instead of isolated wet signal");
         }
         // Include enough non-silent material to catch leakage from the tail.
@@ -214,7 +215,7 @@ void acoustics()
 
 void wetCuts()
 {
-    // Coherent tones on both sides of each shelf and at its midpoint.
+    // Coherent tones on both sides of each filter and at its cutoff.
     constexpr int section = 14400;
     const auto phase = [](int hz, int i) { return juce::MathConstants<double>::twoPi * hz * i / 48000.0; };
     constexpr int tones[] { 100, 250, 500, 1000, 2500, 5000, 10000 };
@@ -268,26 +269,30 @@ void wetCuts()
     {
         return 20.0 * std::log10(magnitude(k, hz) / magnitude(0, hz));
     };
-    require(std::abs(relativeDb(1, 500) + 9) < 0.1 && std::abs(relativeDb(2, 2500) + 9) < 0.1,
-            "Each shelf must be halfway down at its knob frequency");
-    require(std::abs(relativeDb(1, 100) + 18) < 0.3 && std::abs(relativeDb(2, 10000) + 18) < 0.3,
-            "Wet shelves must level out at -18 dB");
-    require(relativeDb(1, 1000) > -2 && relativeDb(2, 1000) > -2, "Wet passband lost at 1 kHz");
+    require(std::abs(relativeDb(1, 500) + 3.0103) < 0.1 && std::abs(relativeDb(2, 2500) + 3.0103) < 0.1,
+            "Butterworth cuts should be down 3 dB at the selected frequency");
+    require(std::abs(relativeDb(1, 250) + 18) < 1 && std::abs(relativeDb(2, 5000) + 18) < 1,
+            "Wrong attenuation one octave beyond a cutoff");
+    require(relativeDb(1, 100) < -35 && relativeDb(2, 10000) < -35, "Wet cuts stopped rolling off");
+    require(relativeDb(1, 1000) > -0.2 && relativeDb(2, 1000) > -0.2, "Wet passband lost at 1 kHz");
 
-    // Include the reference EQ in the comparison. Its two shelves still
-    // affect the extreme ends of the audio band.
-    const WetShelves::Tuning reference(cuts[0][0], cuts[0][1], 48000);
+    // Compensate for the reference filters at 20 Hz and 20 kHz.
+    const WetCuts::Tuning reference(cuts[0][0], cuts[0][1], 48000);
     for (int k : { 1, 2, 3 })
     {
-        const WetShelves::Tuning display(cuts[k][0], cuts[k][1], 48000);
+        const WetCuts::Tuning display(cuts[k][0], cuts[k][1], 48000);
         for (int hz : tones)
         {
             const auto measured = relativeDb(k, hz) + reference.responseDb(float(hz));
             require(std::abs(measured - display.responseDb(float(hz))) < 0.1, "Scope and wet EQ disagree");
             if (k == 3)
-                require(std::abs(measured + 18) < 0.1, "Crossed shelves exceeded the attenuation limit");
+                require(measured < -55, "Crossed cuts should attenuate the entire wet band");
         }
     }
+    const WetCuts::Tuning limited(20, 20000, 32000);
+    const auto corner = WetCuts::effectiveHz(20000, 32000);
+    require(corner < 16000 && std::abs(limited.responseDb(corner) + 3.0103f) < 0.01f,
+            "High cut handle must follow the effective corner below Nyquist");
 }
 
 void controls()
@@ -411,21 +416,40 @@ void displayModel()
     for (const float rate : { 32000.0f, 44100.0f, 48000.0f, 96000.0f, 192000.0f })
     {
         filter.prepare(rate);
-        SpectrumBands::Bins power {};
-        SpectrumBands::Levels db;
-        db.fill(-90);
-        power[static_cast<size_t>(std::round(4000.0f * 2048 / rate))] = 0.25f;
-        filter.measure(power, db);
-        const auto peak = std::max_element(db.begin(), db.end());
-        const auto hz = frequencyAt(float(peak - db.begin()) / float(db.size() - 1));
-        require(std::abs(hz - 4000) < 350, "Scope peak shifted");
-        require(peak[-1] > -90 && peak[1] > -90, "Isolated jagged bin");
-        const auto initial = *peak;
-        power.fill(0);
-        filter.measure(power, db);
-        require(*peak < initial && *peak > -90, "Missing scope release");
-        for (float v : db)
-            require(std::isfinite(v) && v >= -90 && v <= 0, "Scope level outside grid");
+        Buffer signal(2, filter.size());
+        // Include off-bin tones, quiet material and both panned and
+        // opposite-polarity stereo. Use the actual FFT and display smoothing.
+        struct Tone { float hz, db, left, right; };
+        for (const auto tone : { Tone{20, -18, 1, 1}, Tone{100, -6, 1, 0}, Tone{1000, -6, 1, -1},
+                                 Tone{4000, -60, 1, 1}, Tone{10000, -6, 0, 1}, Tone{1037, -30, 1, 1},
+                                 Tone{20000, 0, 1, 1} })
+        {
+            if (tone.hz >= rate * 0.5f) continue;
+            const auto amplitude = juce::Decibels::decibelsToGain(tone.db);
+            for (int i = 0; i < filter.size(); ++i)
+            {
+                const auto sample = amplitude * float(std::sin(juce::MathConstants<double>::twoPi * tone.hz * i / rate + 0.37));
+                signal.setSample(0, i, tone.left * sample);
+                signal.setSample(1, i, tone.right * sample);
+            }
+            SpectrumBands::Levels db;
+            db.fill(SpectrumBands::floorDb);
+            for (int frame = 0; frame < 7; ++frame)
+                filter.measure(&signal, db);
+            const auto peak = std::max_element(db.begin(), db.end());
+            const auto hz = frequencyAt(float(peak - db.begin()) / float(db.size() - 1));
+            std::cout << rate << " Hz: " << tone.hz << " Hz at " << tone.db << " dBFS reads "
+                      << *peak << " dBFS at " << hz << " Hz\n";
+            require(std::abs(*peak - tone.db) < 0.15f, "Scope level differs from calibrated tone");
+            require(std::abs(hz - tone.hz) < tone.hz * 0.05f, "Scope peak shifted");
+            if (peak != db.begin() && peak + 1 != db.end())
+                require(peak[-1] > *peak - 1.1f && peak[1] > *peak - 1.1f, "Isolated jagged bin");
+            const auto initial = *peak;
+            filter.measure(nullptr, db);
+            require(*peak < initial && *peak > -90, "Missing scope release");
+            for (float v : db)
+                require(std::isfinite(v) && v >= -90 && v <= 0, "Scope level outside grid");
+        }
     }
 }
 

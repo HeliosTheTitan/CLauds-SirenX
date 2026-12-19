@@ -51,7 +51,7 @@ target_sources(SirenX
         Source/Presets.h
         Source/ResponseDisplay.h
         Source/DisplayModel.h
-        Source/WetShelves.h
+        Source/WetCuts.h
         Source/ReverbEngine.h
 )
 
