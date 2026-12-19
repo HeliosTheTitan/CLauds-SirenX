@@ -11,21 +11,35 @@ Choose a sound from **Signature** in the preset menu. Try **Silver Thread** for 
 - On an insert, adjust **Mix** to taste. On an auxiliary return, set it to 100% after loading a preset.
 - Click a numeric value to type it, or double-click the knob or slider to restore its default.
 - In **Decay**, drag the gold onset to set pre-delay. Drag the blue handle to set the main decay time from 0.1 to 15 seconds. The line shows the target 60 dB decay and the contours illustrate diffusion and damping. The time axis scales continuously with Decay. Pre-Delay shifts the entire envelope without changing the time scale.
-- In **Scope**, compare the mono sums of the input and the isolated wet return before mixing. Drag the yellow handles to adjust Low Cut and High Cut. Yellow areas show where the filters roll off the wet return. Both filters have gradual slopes, so some wet energy can remain in these regions. The input stays unfiltered. The IN and OUT meters track the greater peak of the two channels. The ducking meter shows gain reduction on the wet path.
+- In **Scope**, compare the mono sums of the input and the isolated wet return before mixing. Drag the yellow handles to adjust Low Cut and High Cut. The yellow curve shows their combined response, and the shaded area shows how much the shelves attenuate the wet return. The dry signal stays unfiltered. The IN and OUT meters track the greater peak of the two channels. The ducking meter shows gain reduction on the wet path.
 - Switch between **A** and **B** to compare settings. The first switch copies the current settings. The arrow overwrites the other slot. The power button bypasses both slots. The active sound and preset name save with the session. The comparison slot lasts for the plugin instance.
 - An asterisk marks edits to the selected preset. Resizing the window scales the entire panel.
 
-![Scope with smoothed input and wet levels and shaded filter regions](Docs/SirenX-scope.png)
+![Scope with input and wet spectra and the yellow shelving EQ curve](Docs/SirenX-scope.png)
 
-**Session compatibility** — Stored preset and project values recall in seconds, with the original parameter IDs and ordering. The Decay maximum changed from 10 to 15 seconds. A DAW that stores normalized automation can play a previous Decay curve at longer times. For example, a previously automated 100% now produces 15 seconds. Check existing lanes before replacing a render. Older sessions receive neutral defaults for the three new controls.
+**Session compatibility** — The revised engine keeps parameter IDs, ranges and preset order from the 15-second version. Sessions recall their settings, but reflection timing, brightness and stereo movement will sound different. For an exact recall of an older mix, keep its original plugin build or print the wet stems first. When upgrading from the earlier 10-second version, check normalized Decay automation. A 100% point now gives 15 seconds.
+
+## Choosing a space
+
+| Model | Starting point | Listen for |
+| --- | --- | --- |
+| Plate | Drums or lead vocals, 1.8 s Decay, 18 ms Pre-Delay, 88% Diffusion, 28% Damping | A tight cluster of bright reflections behind the initial hit |
+| Vintage | Electric keys, 2.8 s Decay, 26 ms Pre-Delay, 46% Mod Depth at 0.51 Hz | A warmer tail with more movement between sustained notes |
+| Modern | Picked strings, 3.6 s Decay, 42 ms Pre-Delay, 91% Diffusion, 28% Mod Depth at 0.24 Hz | A clear attack followed by a wide, even decay |
+
+To shape the onset, move **Early / Late** toward Early and turn **Diffusion** down until you hear distinct reflections. Raise Diffusion to blend them, then bring Late back in for sustain. Use **Damping** to shorten the treble decay and soften the first reflections. **High Cut** adjusts brightness across the entire return.
 
 ## Signal path
 
-Pre-delay feeds independent left and right all-pass diffusers, early reflection taps and a 16-line feedback delay network. A normalized Hadamard transform scatters returning energy. Each line has its own decay gain based on its travel time. **Damping** shortens treble decay inside the network. **Low Cut** and **High Cut** filter the return after the network.
+Pre-delay feeds two banks of early reflections per ear. One carries discrete arrivals and the other carries a cluster from four short all-pass stages. Three more all-pass stages on each channel disperse the signal feeding the tail. Complementary sums and differences feed 16 delay lines so changing Diffusion avoids cancelling the same frequencies across the entire network.
+
+Each line has its own decay gain based on its travel time. A normalized Hadamard transform scatters the feedback, and slowly varying rotations redistribute the energy between pairs of lines. Eight output taps move at two rates per tap. Eight remain fixed for pitch stability. Fractional-delay interpolation happens only on the moving outputs, so its treble loss cannot accumulate over repeated trips through the network. Setting **Mod Depth** to zero stops both kinds of motion.
+
+**Low Cut** and **High Cut** apply gentle bass and treble shelves after the network. Each shelf reaches −9 dB at the selected frequency and levels out at −18 dB. When the two frequencies meet or cross, the combined response stays flat at −18 dB. Saved cutoff frequencies and automation still recall, but older projects may sound different because the filters now retain some of the extreme bass and treble.
 
 **Early / Late** isolates reflections at 0% and the diffuse tail at 100%. At 50% both retain the model's original levels. **Bass Decay** sets the low-frequency decay to 50–150% of the main time, with a transition set by **Bass Crossover** between 80 and 800 Hz. At maximum extension the nominal bass decay is 22.5 seconds. The plugin reports a conservative 35-second tail to hosts to allow space for the sound to fade.
 
-**Plate** uses short paths with strong diffusion. **Vintage** increases modulation excursion and treble loss. **Modern** uses longer paths and a more open voicing. **Mod Rate** and **Mod Depth** control the movement of the delay taps. **Width** scales the wet side signal, and stereo-linked **Ducking** leaves space for the dry attack.
+**Width** scales the wet side signal, and stereo-linked **Ducking** leaves space for the dry attack.
 
 Delay storage is allocated during preparation. The audio thread reads parameters at block boundaries, ramps continuous changes and crossfades read heads for geometry and pre-delay changes. The North Star, wordmark and model icons live in `Source/Artwork.h`. The dial texture is rendered once per editor in `Source/CustomLookAndFeel.cpp`.
 
@@ -41,4 +55,4 @@ cmake --build build --config Release --target SirenX_Standalone SirenX_VST3 Sire
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-Find the standalone and plugin under `build/SirenX_artefacts/Release`. On macOS, build the additional `SirenX_AU` target. The eight headless tests cover dry and bypass routing, impulse timing, wet filter isolation, control response, ducking, automation, project recall, graph geometry, spectrum smoothing and extended tails.
+Find the standalone and plugin under `build/SirenX_artefacts/Release`. On macOS, build the additional `SirenX_AU` target. The nine headless tests cover dry and bypass routing, impulse timing, wet filter isolation, control response, ducking, automation, project recall, graph geometry, spectrum smoothing and extended tails. Run `ctest --test-dir build -C Release -R SirenX.acoustics -V` for the per-model echo density, stereo and high-frequency decay checks.

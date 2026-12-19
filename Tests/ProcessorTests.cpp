@@ -2,6 +2,7 @@
 #include "PluginProcessor.h"
 #include "DisplayModel.h"
 #include "Presets.h"
+#include "WetShelves.h"
 #include <cmath>
 #include <complex>
 #include <cstring>
@@ -59,7 +60,7 @@ double energy(const Buffer& audio, int start = 0)
     return total;
 }
 
-Buffer impulse(Settings settings, int rate = 48000)
+Buffer impulse(Settings settings, int rate = 48000, float right = 0.0f)
 {
     SirenXAudioProcessor processor;
     set(processor, {{"mix", 100}, {"preDelay", 0}});
@@ -68,6 +69,7 @@ Buffer impulse(Settings settings, int rate = 48000)
     Buffer audio(2, rate * 2);
     audio.clear();
     audio.setSample(0, 0, 1.0f);
+    audio.setSample(1, 0, right);
     process(processor, audio);
     require(energy(audio) > 1.0e-5, "Wet output is silent");
     return audio;
@@ -144,16 +146,85 @@ void checkImpulse()
     }
 }
 
+// Normalized echo density in a 20 ms window. A Gaussian noise field has
+// about 31.73% of its samples more than one standard deviation from the mean.
+double echoDensity(const Buffer& audio, int start)
+{
+    constexpr int count = 960;
+    int outside = 0;
+    for (int ch = 0; ch < 2; ++ch)
+    {
+        const auto* p = audio.getReadPointer(ch, start);
+        double mean = 0, variance = 0;
+        for (int i = 0; i < count; ++i)
+            mean += p[i];
+        mean /= count;
+        for (int i = 0; i < count; ++i)
+            variance += (p[i] - mean) * (p[i] - mean);
+        const auto sigma = std::sqrt(variance / count);
+        for (int i = 0; i < count; ++i)
+            if (std::abs(p[i] - mean) > sigma) ++outside;
+    }
+    return outside / (2 * count * 0.31731);
+}
+
+void acoustics()
+{
+    constexpr int rate = 48000;
+    for (float model : { 0.0f, 1.0f, 2.0f })
+    {
+        const auto centred = impulse({{"character", model}, {"highCut", 20000}}, rate, 1);
+        const auto density = echoDensity(centred, 30 * 48);
+        require(density > 0.88, "Sparse reflection cluster at 40 ms");
+
+        // A hard-left transient should also excite a balanced tail that
+        // survives summing the return to mono.
+        auto tail = impulse({{"character", model}, {"earlyLate", 100}, {"modDepth", 60},
+                             {"decayTime", 2}, {"damping", 0}, {"highCut", 20000}});
+        double left = 0, right = 0, cross = 0;
+        for (int i = rate / 10; i < tail.getNumSamples(); ++i)
+        {
+            const double l = tail.getSample(0, i), r = tail.getSample(1, i);
+            left += l * l;
+            right += r * r;
+            cross += l * r;
+        }
+        require(std::abs(10 * std::log10(left / right)) < 1.0, "Unbalanced late field");
+        require(std::abs(cross / std::sqrt(left * right)) < 0.20, "Correlated late field");
+
+        // With damping off, a two-second tail should drop 30 dB over one
+        // second, even above 10 kHz with moving output taps.
+        const auto hp = juce::dsp::IIR::Coefficients<float>::makeHighPass(rate, 10000.0f);
+        for (int ch = 0; ch < 2; ++ch)
+        {
+            juce::dsp::IIR::Filter<float> filter(hp);
+            for (int pass = 0; pass < 2; ++pass)
+            {
+                filter.reset();
+                auto* samples = tail.getWritePointer(ch);
+                for (int i = 0; i < tail.getNumSamples(); ++i)
+                    samples[i] = filter.processSample(samples[i]);
+            }
+        }
+        const auto drop = 10 * std::log10(energy(tail, rate / 4) / energy(tail, rate + rate / 4));
+        std::cout << "Model " << model << ", echo density " << density << ", treble decay " << drop << " dB/s\n";
+        require(std::abs(drop - 30.0) < 2.0, "Modulation changed treble decay");
+    }
+}
+
 void wetCuts()
 {
-    // Three coherent tones. Change one cut at a time after a wide-open reference.
+    // Coherent tones on both sides of each shelf and at its midpoint.
     constexpr int section = 14400;
     const auto phase = [](int hz, int i) { return juce::MathConstants<double>::twoPi * hz * i / 48000.0; };
-    Buffer input(2, section * 3);
+    constexpr int tones[] { 100, 250, 500, 1000, 2500, 5000, 10000 };
+    constexpr float cuts[][2] { {20, 20000}, {500, 20000}, {20, 2500}, {2000, 200} };
+    Buffer input(2, section * int(std::size(cuts)));
+    input.clear();
     for (int i = 0; i < input.getNumSamples(); ++i)
         for (int ch = 0; ch < 2; ++ch)
-            input.setSample(ch, i, static_cast<float>(0.1 * (std::sin(phase(100, i))
-                + std::sin(phase(1000, i) + ch) + std::sin(phase(10000, i)))));
+            for (int hz : tones)
+                input.addSample(ch, i, static_cast<float>(0.07 * std::sin(phase(hz, i) + ch)));
 
     auto render = [&](float mix)
     {
@@ -161,9 +232,9 @@ void wetCuts()
         set(p, {{"mix", mix}, {"decayTime", 0.1f}, {"preDelay", 0}, {"modDepth", 0}});
         prepare(p, 48000);
         Buffer audio(input);
-        for (int k = 0; k < 3; ++k)
+        for (int k = 0; k < int(std::size(cuts)); ++k)
         {
-            set(p, {{"lowCut", k == 1 ? 500.0f : 20.0f}, {"highCut", k == 2 ? 2500.0f : 20000.0f}});
+            set(p, {{"lowCut", cuts[k][0]}, {"highCut", cuts[k][1]}});
             Buffer part(audio.getArrayOfWritePointers(), 2, k * section, section);
             process(p, part);
         }
@@ -193,10 +264,30 @@ void wetCuts()
         }
         return std::sqrt(power);
     };
-    require(magnitude(1, 100) < 0.12 * magnitude(0, 100), "Low cut did not attenuate 100 Hz");
-    require(magnitude(2, 10000) < 0.12 * magnitude(0, 10000), "High cut did not attenuate 10 kHz");
-    for (int k : { 1, 2 })
-        require(magnitude(k, 1000) > 0.9 * magnitude(0, 1000), "Wet passband lost at 1 kHz");
+    const auto relativeDb = [&](int k, int hz)
+    {
+        return 20.0 * std::log10(magnitude(k, hz) / magnitude(0, hz));
+    };
+    require(std::abs(relativeDb(1, 500) + 9) < 0.1 && std::abs(relativeDb(2, 2500) + 9) < 0.1,
+            "Each shelf must be halfway down at its knob frequency");
+    require(std::abs(relativeDb(1, 100) + 18) < 0.3 && std::abs(relativeDb(2, 10000) + 18) < 0.3,
+            "Wet shelves must level out at -18 dB");
+    require(relativeDb(1, 1000) > -2 && relativeDb(2, 1000) > -2, "Wet passband lost at 1 kHz");
+
+    // Include the reference EQ in the comparison. Its two shelves still
+    // affect the extreme ends of the audio band.
+    const WetShelves::Tuning reference(cuts[0][0], cuts[0][1], 48000);
+    for (int k : { 1, 2, 3 })
+    {
+        const WetShelves::Tuning display(cuts[k][0], cuts[k][1], 48000);
+        for (int hz : tones)
+        {
+            const auto measured = relativeDb(k, hz) + reference.responseDb(float(hz));
+            require(std::abs(measured - display.responseDb(float(hz))) < 0.1, "Scope and wet EQ disagree");
+            if (k == 3)
+                require(std::abs(measured + 18) < 0.1, "Crossed shelves exceeded the attenuation limit");
+        }
+    }
 }
 
 void controls()
@@ -273,7 +364,8 @@ void automation()
             set(processor, {{"size", x * 100}, {"decayTime", 10}, {"preDelay", x * 500},
                             {"diffusion", x * 100}, {"damping", (1 - x) * 100}, {"modRate", 2},
                             {"modDepth", 100}, {"character", static_cast<float>(n % 3)},
-                            {"mix", 100}, {"stereoWidth", 200}});
+                            {"mix", 100}, {"stereoWidth", 200}, {"lowCut", 20 + x * 1980},
+                            {"highCut", 20000 - x * 19800}});
             for (int length : { 0, 1, 63, 256, 1259 })
             {
                 Buffer block(2, length);
@@ -436,6 +528,7 @@ int main(int argc, char** argv)
         else if (test == "state") state();
         else if (test == "display") displayModel();
         else if (test == "extended") extended();
+        else if (test == "acoustics") acoustics();
         else throw std::runtime_error("Unknown test name");
     }
     catch (const std::exception& error)

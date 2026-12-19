@@ -4,6 +4,7 @@
 #include "DisplayModel.h"
 #include "CustomLookAndFeel.h"
 #include "PluginProcessor.h"
+#include "WetShelves.h"
 
 // The decay view is a schematic of the requested envelope, not an impulse
 // measurement. Scope is a live, Hann-windowed spectrum of the two audio taps.
@@ -91,9 +92,9 @@ private:
         };
         if (scope)
         {
-            legend (332, grey, "INPUT");
-            legend (427, blue, "WET");
-            legend (506, gold, "CUTS");
+            legend (294, grey, "INPUT");
+            legend (389, blue, "WET");
+            legend (468, shelfColour, "CUTS  -18 dB");
         }
         else
         {
@@ -199,6 +200,9 @@ private:
     float rate = 0;
     int staleFrames = 0;
     std::array<float, 2> cuts {};
+    const juce::Colour shelfColour { 0xffffd04d };
+    std::array<float, 2> cutY {};
+    juce::Path shelfCurve, shelfFill;
     DisplayModel::DecayAxis axis { 0, 2 };
     std::array<float, 3> shape {};
     juce::Image contours, compactContours, grid;
@@ -336,6 +340,27 @@ private:
               15, ice, true);
     }
 
+    // Only rebuild the response on EQ edits or a sample-rate change.
+    // The handles follow the combined gain, including overlapping shelves.
+    void updateShelves()
+    {
+        const WetShelves::Tuning tuning (cuts[0], cuts[1], rate);
+        const auto yFor = [&] (float hz) { return top - tuning.responseDb (hz) * (bottom - top) / 90; };
+        cutY = { yFor (cuts[0]), yFor (cuts[1]) };
+        shelfCurve.clear();
+        shelfCurve.startNewSubPath (left, yFor (20));
+        for (int i = 1; i <= int (width); ++i)
+        {
+            const auto x = float (i) / width;
+            shelfCurve.lineTo (xFor (x), yFor (DisplayModel::frequencyAt (x)));
+        }
+        shelfFill.clear();
+        shelfFill.addPath (shelfCurve);
+        shelfFill.lineTo (left + width, top);
+        shelfFill.lineTo (left, top);
+        shelfFill.closeSubPath();
+    }
+
     void refreshScope()
     {
         const auto sampleRate = float (processor.getScopeSampleRate());
@@ -348,6 +373,7 @@ private:
             bands.prepare (rate);
             changed = true;
         }
+        if (changed) updateShelves();
 
         auto& fifo = processor.audioFifo;
         const auto frame = fifo.position();
@@ -425,23 +451,12 @@ private:
         trace (input, grey);
         trace (wet, blue);
 
-        // Show the union of the two roll-off regions, even if the filters
-        // cross. Leave the measured traces visible beneath the tint.
-        const auto lo = cutX (0), hi = cutX (1);
-        const juce::Colour yellow (0xffffd04d);
-        g.setColour (yellow.withAlpha (0.18f));
-        if (lo >= hi)
-            g.fillRect (left, top, width, bottom - top);
-        else
-        {
-            g.fillRect (left, top, lo - left, bottom - top);
-            g.fillRect (hi, top, left + width - hi, bottom - top);
-        }
-        for (float x : { lo, hi })
-        {
-            g.setColour (yellow);
-            g.drawVerticalLine (juce::roundToInt (x), top, bottom);
-            handle (g, x, top, yellow);
-        }
+        g.setGradientFill (juce::ColourGradient (shelfColour.withAlpha (0.07f), left, top,
+                                                 shelfColour.withAlpha (0.26f), left, top + (bottom - top) / 5, false));
+        g.fillPath (shelfFill);
+        g.setColour (shelfColour);
+        g.strokePath (shelfCurve, juce::PathStrokeType (1.8f));
+        for (size_t i = 0; i < cuts.size(); ++i)
+            handle (g, cutX (i), cutY[i], shelfColour);
     }
 };
